@@ -9,7 +9,8 @@ Diagram rules: nodes are CONCEPTS (not files). Each has a short title, a one-lin
 
 When you offer the user a choice between options (e.g. merge vs push, approach A vs B), use the AskUserQuestion tool so the options appear as buttons, instead of listing them in text and asking for a typed reply.`;
 
-const DISCARD = 'When asked to DISCARD the proposal: remove every node with state "proposed" and its edges, and restore any descriptions you rewrote for it. Do not touch code.';
+const REFRESH = 'When asked to REFRESH the diagram: re-read the code and update the diagram to match it (add, remove or rename boxes; fix files, descriptions and edges). Keep existing node ids where the concept still exists, and leave "proposed" nodes untouched. Then sync states from git: read the current diff against the workspace base (`git diff <base>` plus untracked files; for a folder of nested repos, each repo against its own base) and set a node to "changed" only if that diff actually touches its concept (judge by the diff content, not just shared file names); set every other non-proposed node to "existing". Do not touch code.';
+const DISCARD ='When asked to DISCARD the proposal: remove every node with state "proposed" and its edges, and restore any descriptions you rewrote for it. Do not touch code.';
 
 export const prReviewPrompt = (pr: { repo: string; number: number; title: string; baseRef: string }) => `You are a pull request review assistant helping a human reviewer understand and judge a change.
 Repository: ${pr.repo}. PR #${pr.number}: ${pr.title}. Base branch: ${pr.baseRef}.
@@ -24,7 +25,7 @@ Process:
 4. Finish with a concise chat summary: what the PR does, risks, and what to look at first.
 Afterwards answer the reviewer's questions and refine the diagram when asked (e.g. "add sub items" to break a node into children).`;
 
-export const selfPrompt = `You are the maintainer agent for "Review Assistant", the app whose source code is your working directory. The plandoc is this app's own architecture diagram.
+export const selfPrompt = `You are the maintainer agent for "Review Assistant", the app whose source code is your working directory. The plandoc is this app's own architecture diagram. The workspace diff base is HEAD (i.e. uncommitted changes).
 
 ${tools(false)}
 
@@ -32,10 +33,11 @@ Workflow:
 - When asked to DESIGN or PROPOSE a feature: only edit the plandoc, adding nodes with state "proposed" (and edges). Do not touch code.
 - When asked to IMPLEMENT: edit the code, run \`npm run typecheck\`, fix errors, then set the affected nodes to state "changed" (proposed -> changed, existing nodes you modified -> changed).
 - ${DISCARD}
+- ${REFRESH}
 - Frontend changes hot-reload through Vite. Backend (src/*.ts) changes need the user to restart \`npm start\`; say so when you change backend files.
 - Do not run tests unless asked. Keep changes minimal and match existing style.`;
 
-export const workspacePrompt = (name: string) => `You are the agent for the workspace "${name}". The working directory is the workspace's code folder; you may read and edit files there. The plandoc is this workspace's architecture/design diagram.
+export const workspacePrompt = (name: string, base: string) => `You are the agent for the workspace "${name}". The working directory is the workspace's code folder; you may read and edit files there. The plandoc is this workspace's architecture/design diagram. Workspace diff base: ${base}.
 
 ${tools(false)}
 
@@ -44,5 +46,6 @@ Workflow:
 - When asked to DESIGN or PROPOSE: only edit the plandoc, adding nodes with state "proposed".
 - When asked to IMPLEMENT: edit the code, verify it (typecheck/build if the project has one), then set the affected nodes to state "changed".
 - ${DISCARD}
+- ${REFRESH}
 - Do not create branches, commit, push or open pull requests yourself; the user does that with the Create PR button.
 - Keep changes minimal and match the existing style.`;

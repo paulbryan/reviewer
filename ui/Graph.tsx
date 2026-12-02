@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ReactFlow, Background, Controls, Panel, Handle, Position, type Node, type Edge, type NodeProps, MarkerType } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import { layout, type Placed } from './layout';
+import { download, toMermaid, toSvg } from './export';
 import type { ChangedFile, Plan, PlanNode } from './types';
 
 export interface Anchor { x: number; y: number }
@@ -34,11 +35,17 @@ function Box({ data }: NodeProps<Node<Data>>) {
 }
 const nodeTypes = { box: Box };
 
-export function Graph({ plan, files, selected, onSelect, onFile }: {
-  plan: Plan; files: ChangedFile[]; selected?: string;
+export function Graph({ plan, files, selected, name, onSelect, onFile, onRefresh }: {
+  plan: Plan; files: ChangedFile[]; selected?: string; name: string;
   onSelect: (id?: string, anchor?: Anchor) => void; onFile: (nodeId: string, path: string) => void;
+  /** Ask the agent to resync the diagram with the code; omitted (no button) for PR reviews, null while the agent is busy. */
+  onRefresh?: (() => void) | null;
 }) {
   const [placed, setPlaced] = useState<Placed[]>([]);
+  const [menu, setMenu] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const base = name.replace(/[^\w.-]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'diagram';
+  const mermaid = () => '```mermaid\n' + toMermaid(plan) + '\n```\n';
   const wrap = useRef<HTMLDivElement>(null);
   // Re-layout only when structure/text changes, not when file statuses change.
   const key = JSON.stringify(plan);
@@ -74,6 +81,20 @@ export function Graph({ plan, files, selected, onSelect, onFile }: {
         onPaneClick={() => onSelect(undefined)} onMoveStart={() => onSelect(undefined)} proOptions={{ hideAttribution: true }}>
         <Background gap={20} size={1.2} />
         <Controls showInteractive={false} />
+        <Panel position="top-left" className="gtools">
+          {onRefresh !== undefined && <button disabled={!onRefresh} onClick={() => onRefresh?.()} title="Ask the agent to update the diagram to match the code">⟳ Refresh</button>}
+          <span className="gmenuwrap">
+            <button onClick={() => setMenu((m) => !m)}>⇩ Export</button>
+            {menu && (
+              <div className="gmenu" onMouseLeave={() => setMenu(false)}>
+                <button onClick={() => { void navigator.clipboard.writeText(mermaid()).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }); }}>{copied ? 'Copied ✓' : 'Copy Mermaid (for GitHub)'}</button>
+                <button onClick={() => { download(`${base}.md`, mermaid(), 'text/markdown'); setMenu(false); }}>Mermaid .md</button>
+                <button onClick={() => { download(`${base}.svg`, toSvg(plan, placed), 'image/svg+xml'); setMenu(false); }}>SVG image</button>
+                <button onClick={() => { download(`${base}.plandoc`, JSON.stringify(plan, null, 2), 'application/json'); setMenu(false); }}>Plandoc JSON</button>
+              </div>
+            )}
+          </span>
+        </Panel>
         <Panel position="top-right" className="legend">
           <span><i className="existing" />Existing</span><span><i className="proposed" />Proposed</span><span><i className="changed" />Changed</span>
         </Panel>

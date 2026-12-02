@@ -210,7 +210,8 @@ export function App() {
 
       <main>
         <section className="canvas">
-          {snap && snap.meta.state === 'ready' && <Graph plan={snap.plan} files={snap.files} selected={selNode} onSelect={onSelect} onFile={onFile} />}
+          {snap && snap.meta.state === 'ready' && <Graph plan={snap.plan} files={snap.files} selected={selNode} name={snap.meta.name} onSelect={onSelect} onFile={onFile}
+            onRefresh={snap.meta.kind === 'pr' ? undefined : snap.busy ? null : () => send({ type: 'chat', id: snap.meta.id, text: 'refresh the diagram' })} />}
           {snap && snap.meta.state === 'preparing' && <div className="empty">{snap.meta.kind === 'pr' ? 'Preparing review… cloning and checking out the PR' : 'Cloning and checking out the repo…'}</div>}
           {snap && snap.meta.state === 'error' && <div className="empty err">Failed: {snap.meta.error}</div>}
           {!snap && <div className="empty">Select or create a workspace to start</div>}
