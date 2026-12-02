@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 
 export interface PullRequest {
   number: number; title: string; author: string; repo: string;
-  headSha: string; baseRef: string; url: string; draft: boolean; updatedAt: string;
+  headSha: string; baseRef: string; url: string; draft: boolean; updatedAt: string; state: 'open' | 'closed' | 'merged';
 }
 
 let ghCliToken: string | null | undefined;
@@ -30,6 +30,7 @@ async function gh(path: string, o: { token?: string; method?: string; body?: unk
 const toPR = (repo: string, p: any): PullRequest => ({
   number: p.number, title: p.title, author: p.user?.login ?? '?', repo,
   headSha: p.head.sha, baseRef: p.base.ref, url: p.html_url, draft: !!p.draft, updatedAt: p.updated_at,
+  state: p.merged_at ? 'merged' : p.state === 'closed' ? 'closed' : 'open',
 });
 
 export const validRepo = (r: string) => /^[\w.-]+\/[\w.-]+$/.test(r);
