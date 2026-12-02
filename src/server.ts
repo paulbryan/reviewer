@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { createServer as createVite } from 'vite';
-import { listOpenPRs, mergeMethods, toRepo, validRepo } from './github.js';
+import { getPR, listOpenPRs, mergeMethods, mergePullRequest, toRepo, validRepo } from './github.js';
 import { CRITERIA, type WorkspaceRegistry } from './Workspace.js';
 import { fileDiff } from './DiffService.js';
 import { PROJECT_ROOT } from './paths.js';
@@ -36,6 +36,15 @@ export async function startUiServer(reg: WorkspaceRegistry, port: number) {
   const sendState = (ws: WebSocket) => send(ws, { type: 'state', repos: reg.config.repos, workspaces: reg.list(), criteria: CRITERIA });
   reg.on('event', (e) => (e.type === 'workspaces' ? wss.clients.forEach(sendState) : broadcast(e)));
 
+  /** A merge target: a PR workspace by id, or a PR by repo + number (using its review workspace if there is one). */
+  const mergeTarget = (m: any) => {
+    if (m.id) { const w = reg.get(m.id); return { repo: w.meta.repo ?? '', number: w.meta.number ?? 0, w }; }
+    const repo = toRepo(String(m.repo ?? '')), number = Number(m.number);
+    if (!validRepo(repo) || !Number.isInteger(number) || number <= 0) throw new Error('Not a valid GitHub PR');
+    const w = reg.workspaces.get(`${repo.replace('/', '__')}__${number}`);
+    return { repo, number, w: w?.meta.kind === 'pr' ? w : undefined };
+  };
+
   wss.on('connection', (ws) => {
     sendState(ws);
     ws.on('message', async (raw) => {
@@ -61,11 +70,30 @@ export async function startUiServer(reg: WorkspaceRegistry, port: number) {
             if (branch && !/^(?!-)(?!.*\.\.)[\w./-]+$/.test(branch)) throw new Error('Invalid branch name');
             const w = await reg.startRepo(repo, branch, m.token ? String(m.token).trim() : undefined); send(ws, { type: 'started', id: w.meta.id }); break;
           }
-          case 'mergeMethods': { const w = reg.get(m.id); send(ws, { type: 'mergeMethods', id: m.id, methods: await mergeMethods(w.meta.repo ?? '') }); break; }
+          case 'prStatus': {
+            // Real open/closed/merged state for PR links shown in the UI (max 20 per request; unknown ones are skipped).
+            const prs = (Array.isArray(m.prs) ? m.prs : []).slice(0, 20).map((p: any) => ({ repo: toRepo(String(p?.repo ?? '')), number: Number(p?.number) }))
+              .filter((p: { repo: string; number: number }) => validRepo(p.repo) && Number.isInteger(p.number) && p.number > 0);
+            const states = await Promise.all(prs.map((p: { repo: string; number: number }) => getPR(p.repo, p.number).then((r) => [`${p.repo}#${p.number}`, r.state] as const, () => undefined)));
+            send(ws, { type: 'prStatus', states: Object.fromEntries(states.filter(Boolean) as [string, string][]) }); break;
+          }
+          case 'mergeMethods': {
+            const t = mergeTarget(m), c = t.w?.criteria.read();
+            send(ws, {
+              type: 'mergeMethods', key: m.key, repo: t.repo, number: t.number, baseRef: t.w?.meta.baseRef, reviewed: !!t.w,
+              noes: c ? CRITERIA.filter((x) => c[x.id]?.verdict === 'no').map((x) => x.label) : [],
+              pending: c ? CRITERIA.filter((x) => (c[x.id]?.verdict ?? 'pending') === 'pending').length : 0,
+              methods: await mergeMethods(t.repo),
+            });
+            break;
+          }
           case 'mergePR': {
             if (!['merge', 'squash', 'rebase'].includes(m.method)) throw new Error('Unknown merge method');
-            await reg.get(m.id).mergePR(m.method);
-            wss.clients.forEach(sendState); send(ws, { type: 'merged', id: m.id }); break;
+            const t = mergeTarget(m);
+            // Reviewed PRs merge the reviewed commit; unreviewed ones merge GitHub's current head (still race-guarded).
+            if (t.w) await t.w.mergePR(m.method);
+            else await mergePullRequest(t.repo, t.number, m.method, (await getPR(t.repo, t.number)).headSha);
+            wss.clients.forEach(sendState); send(ws, { type: 'merged', key: m.key }); break;
           }
           case 'createPR': {
             const url = await reg.get(m.id).createPR(String(m.title ?? '').trim().slice(0, 200), String(m.body ?? '').slice(0, 20000));

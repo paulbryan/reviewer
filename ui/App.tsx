@@ -1,10 +1,18 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Graph, type Anchor } from './Graph';
 import { DiffModal } from './Diff';
 import { Md } from './Md';
 import type { AskQuestion, ChatEvent, CriteriaState, Meta, PR, Snapshot } from './types';
 
 interface Crit { id: string; label: string }
+interface MergeInfo { repo: string; number: number; baseRef?: string; reviewed: boolean; noes: string[]; pending: number; methods: string[] }
+
+/** GitHub PR links in text → unique [owner/repo, number] pairs. */
+function prLinks(text: string): [string, number][] {
+  const seen = new Map<string, [string, number]>();
+  for (const m of text.matchAll(/https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/g)) seen.set(`${m[1]}#${m[2]}`, [m[1], Number(m[2])]);
+  return [...seen.values()];
+}
 
 function useSocket(onMsg: (m: any) => void) {
   const ws = useRef<WebSocket | undefined>(undefined);
@@ -53,7 +61,10 @@ export function App() {
   const [prTitle, setPrTitle] = useState('');
   const [prBody, setPrBody] = useState('');
   const [prBusy, setPrBusy] = useState(false);
-  const [merge, setMerge] = useState<'loading' | 'merging' | string[]>();
+  const [merge, setMerge] = useState<{ key: string; stage: 'loading' | 'ready' | 'merging'; info?: MergeInfo }>();
+  const [mergedKeys, setMergedKeys] = useState<Set<string>>(new Set());
+  const [prState, setPrState] = useState<Record<string, 'open' | 'closed' | 'merged'>>({});
+  const prAsked = useRef(new Set<string>());
   const prTitleRef = useRef<HTMLInputElement>(null);
   const [selNode, setSelNode] = useState<string>();
   const [anchor, setAnchor] = useState<Anchor>();
@@ -75,8 +86,9 @@ export function App() {
         break;
       case 'repoAdded': setRepo(m.repo); break;
       case 'prDone': setPrBusy(false); setPrTitle(''); setPrBody(''); break;
-      case 'mergeMethods': if (m.id === activeRef.current) setMerge((s) => (s === 'loading' ? m.methods : s)); break;
-      case 'merged': setMerge(undefined); break;
+      case 'mergeMethods': setMerge((s) => (s && s.key === m.key && s.stage === 'loading' ? { ...s, stage: 'ready', info: m } : s)); break;
+      case 'prStatus': setPrState((s) => ({ ...s, ...m.states })); break;
+      case 'merged': setMergedKeys((s) => new Set(s).add(m.key)); setMerge(undefined); break;
       case 'prs': setPrs((p) => ({ ...p, [m.repo]: m.prs })); setErr(undefined); break;
       case 'started': select(m.id); setPanel(false); setStarting(undefined); setWsName(''); setWsFolder(''); setCloneRepo(''); setCloneBranch(''); setCloneToken(''); break;
       case 'snapshot': if (m.id === activeRef.current) setSnap(m.data); break;
@@ -93,7 +105,7 @@ export function App() {
 
   function select(id: string) {
     setActiveId(id); activeRef.current = id; localStorage.setItem('ws', id);
-    setSnap(undefined); snapRef.current = undefined; setSelNode(undefined); setDiffReq(undefined); setDiffs({}); setMerge(undefined);
+    setSnap(undefined); snapRef.current = undefined; setSelNode(undefined); setDiffReq(undefined); setDiffs({});
     send({ type: 'select', id });
   }
   useEffect(() => { document.documentElement.dataset.theme = light ? 'light' : 'dark'; localStorage.setItem('theme', light ? 'light' : 'dark'); }, [light]);
@@ -115,6 +127,34 @@ export function App() {
     return changed.length ? changed : all;
   })();
 
+  // Merging and reviewing PRs, from a PR workspace header or from PR links (header after Create PR, agent replies).
+  const reviewWs = (repo: string, n: number) => workspaces.find((w) => w.kind === 'pr' && w.repo === repo && w.number === n);
+  const isMerged = (repo: string, n: number) => mergedKeys.has(`${repo}#${n}`) || prState[`${repo}#${n}`] === 'merged' || !!reviewWs(repo, n)?.merged;
+  // Ask GitHub once per session for the real state of PR links that appear in the chat or header.
+  useEffect(() => {
+    const texts = [...(snap?.chat ?? []).flatMap((e) => (e.kind === 'text' ? [e.text] : [])), active?.url ?? ''];
+    const fresh = texts.flatMap(prLinks).filter(([r, n]) => !prAsked.current.has(`${r}#${n}`));
+    if (!fresh.length || !connected) return;
+    fresh.forEach(([r, n]) => prAsked.current.add(`${r}#${n}`));
+    for (let i = 0; i < fresh.length; i += 20) send({ type: 'prStatus', prs: fresh.slice(i, i + 20).map(([repo, number]) => ({ repo, number })) });
+  }, [snap?.chat.length, active?.url, connected]);
+  const openMerge = (key: string, target: { id: string } | { repo: string; number: number }) => {
+    setMerge({ key, stage: 'loading' }); send({ type: 'mergeMethods', key, ...target });
+  };
+  const mergeLabel = (key: string, idle: string) => (merge?.key === key && merge.stage !== 'ready' ? (merge.stage === 'loading' ? 'Checking…' : 'Merging…') : idle);
+  const prButtons = (repo: string, n: number) => {
+    const key = `${repo}#${n}`, rw = reviewWs(repo, n);
+    return (
+      <span className="prbtns" key={key}>
+        <button type="button" onClick={() => (rw ? (select(rw.id), setPanel(false)) : send({ type: 'startReview', repo, number: n }))}>{rw ? `Open review #${n}` : `Review PR #${n}`}</button>
+        {isMerged(repo, n) ? <span className="merged">#{n} merged ✓</span>
+          : prState[key] === 'closed' ? <span className="muted">#{n} closed</span>
+          : <button type="button" disabled={!!merge} onClick={() => openMerge(key, { repo, number: n })}>{mergeLabel(key, `Merge PR #${n}…`)}</button>}
+      </span>
+    );
+  };
+  const prActions = (text: string) => { const links = prLinks(text); return links.length ? <div className="prbtnrow">{links.map(([r, n]) => prButtons(r, n))}</div> : null; };
+
   function sendAbout() {
     if (!node || !ask.trim() || !snap) return;
     send({ type: 'chat', id: snap.meta.id, text: `[About node "${node.id}": ${node.title}] ${ask.trim()}` });
@@ -129,29 +169,12 @@ export function App() {
         {snap && active && active.kind === 'pr' && active.state === 'ready' && (
           <div className="mergewrap">
             {active.url && <a href={active.url} target="_blank" rel="noreferrer">PR ↗</a>}
-            {active.merged ? <span className="merged">Merged ✓</span> : (
+            {isMerged(active.repo ?? '', active.number ?? 0) ? <span className="merged">Merged ✓</span> : (
               <button className="primary" disabled={snap.busy || !!merge} title={snap.busy ? 'Wait for the review to finish' : undefined}
-                onClick={() => { setMerge('loading'); send({ type: 'mergeMethods', id: active.id }); }}>
-                {merge === 'loading' ? 'Checking…' : merge === 'merging' ? 'Merging…' : 'Merge PR…'}
+                onClick={() => openMerge(`${active.repo}#${active.number}`, { id: active.id })}>
+                {mergeLabel(`${active.repo}#${active.number}`, 'Merge PR…')}
               </button>
             )}
-            {Array.isArray(merge) && (() => {
-              const noes = crits.filter((c) => snap.criteria[c.id]?.verdict === 'no');
-              const pending = crits.filter((c) => (snap.criteria[c.id]?.verdict ?? 'pending') === 'pending').length;
-              const names: Record<string, string> = { merge: 'Create merge commit', squash: 'Squash and merge', rebase: 'Rebase and merge' };
-              return (
-                <div className="mergebox">
-                  <b>Merge {active.repo}#{active.number}{active.baseRef ? ` into ${active.baseRef}` : ''}?</b>
-                  <small className="muted">Only the reviewed commit is merged; if the PR has new commits, GitHub will refuse.</small>
-                  {noes.length > 0 && <div className="mergewarn">⚠ Review marked No: {noes.map((c) => c.label).join('; ')}</div>}
-                  {pending > 0 && <div className="mergewarn">⚠ {pending} checklist item(s) still pending</div>}
-                  <div className="row">
-                    {merge.map((k) => <button key={k} className="primary" onClick={() => { setMerge('merging'); send({ type: 'mergePR', id: active.id, method: k }); }}>{names[k] ?? k}</button>)}
-                    <button onClick={() => setMerge(undefined)}>Cancel</button>
-                  </div>
-                </div>
-              );
-            })()}
           </div>
         )}
         {snap && active && active.kind === 'custom' && active.state === 'ready' && (
@@ -161,6 +184,7 @@ export function App() {
             setPrBusy(true); send({ type: 'createPR', id: active.id, title: prTitle.trim(), body: prBody });
           }}>
             {active.url && <a href={active.url} target="_blank" rel="noreferrer">PR ↗</a>}
+            {active.url && prLinks(active.url).map(([r, n]) => prButtons(r, n))}
             <input ref={prTitleRef} value={prTitle} onChange={(e) => setPrTitle(e.target.value)} placeholder={active.url ? 'Commit message (optional)' : 'PR title'} />
             {!active.url && <input value={prBody} onChange={(e) => setPrBody(e.target.value)} placeholder="Description (optional)" />}
             <button className="primary" disabled={prBusy || snap.busy || (!active.url && !prTitle.trim())}
@@ -192,7 +216,7 @@ export function App() {
             onSend={(t) => send({ type: 'chat', id: snap.meta.id, text: t })}
             onAnswer={(qid, answers) => send({ type: 'answer', id: snap.meta.id, qid, answers })}
             prNudge={active?.kind === 'custom' && snap.files.length > 0 ? (active.url ? 'Push update' : `Create PR (${snap.files.length} files)`) : undefined}
-            onPrNudge={() => prTitleRef.current?.focus()} onStop={() => send({ type: 'abort', id: snap.meta.id })} />}
+            onPrNudge={() => prTitleRef.current?.focus()} prActions={prActions} onStop={() => send({ type: 'abort', id: snap.meta.id })} />}
         </section>
       </main>
 
@@ -207,6 +231,34 @@ export function App() {
         <DiffModal paths={diffPaths} status={statusMap} current={diffReq.path} text={diffs[diffReq.path]}
           onPick={(p) => setDiffReq({ nodeId: diffReq.nodeId, path: p })} onClose={() => setDiffReq(undefined)} />
       )}
+
+      {merge?.stage === 'ready' && merge.info && (() => {
+        const info = merge.info, key = merge.key;
+        const names: Record<string, string> = { merge: 'Create merge commit', squash: 'Squash and merge', rebase: 'Rebase and merge' };
+        return (
+          <>
+            <div className="scrim mergescrim" onClick={() => setMerge(undefined)} />
+            <div className="mergebox">
+              <b>Merge {info.repo}#{info.number}{info.baseRef ? ` into ${info.baseRef}` : ''}?</b>
+              {info.reviewed
+                ? <small className="muted">Only the reviewed commit is merged; if the PR has new commits, GitHub will refuse.</small>
+                : <div className="mergewarn">⚠ Not reviewed in Review Assistant. This merges the PR's current head.</div>}
+              {info.noes.length > 0 && <div className="mergewarn">⚠ Review marked No: {info.noes.join('; ')}</div>}
+              {info.pending > 0 && <div className="mergewarn">⚠ {info.pending} checklist item(s) still pending</div>}
+              <div className="row">
+                {info.methods.map((k) => (
+                  <button key={k} className="primary" onClick={() => {
+                    setMerge({ key, stage: 'merging' });
+                    const w = reviewWs(info.repo, info.number);
+                    send({ type: 'mergePR', key, method: k, ...(w ? { id: w.id } : { repo: info.repo, number: info.number }) });
+                  }}>{names[k] ?? k}</button>
+                ))}
+                <button onClick={() => setMerge(undefined)}>Cancel</button>
+              </div>
+            </div>
+          </>
+        );
+      })()}
 
       {panel && <div className="scrim" onClick={() => setPanel(false)} />}
       <aside className={`panel ${panel ? 'open' : ''}`}>
@@ -336,8 +388,8 @@ function AskCard({ questions, answers, live, onAnswer }: { questions: AskQuestio
 
 const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
 
-function Chat({ chat, busy, ready, proposed, prNudge, onSend, onAnswer, onPrNudge, onStop }: {
-  chat: ChatEvent[]; busy: boolean; ready: boolean; proposed: number; prNudge?: string;
+function Chat({ chat, busy, ready, proposed, prNudge, prActions, onSend, onAnswer, onPrNudge, onStop }: {
+  chat: ChatEvent[]; busy: boolean; ready: boolean; proposed: number; prNudge?: string; prActions: (text: string) => ReactNode;
   onSend: (t: string) => void; onAnswer: (qid: string, a: Record<string, string>) => void; onPrNudge: () => void; onStop: () => void;
 }) {
   // Offer Create PR only right after a turn in which the agent edited files.
@@ -356,7 +408,7 @@ function Chat({ chat, busy, ready, proposed, prNudge, onSend, onAnswer, onPrNudg
       <div className="log" ref={log}>
         {chat.map((e, i) => {
           if (e.kind === 'user') return <div key={i} className="msg user">{e.text}</div>;
-          if (e.kind === 'text') return <div key={i} className="msg bot"><Md text={e.text} /></div>;
+          if (e.kind === 'text') return <Fragment key={i}><div className="msg bot"><Md text={e.text} /></div>{prActions(e.text)}</Fragment>;
           if (e.kind === 'tool') {
             const r = results.get(e.id);
             return <div key={i} className={`tool ${r ? (r.ok ? 'ok' : 'fail') : ''}`} title={r?.text}><i>{r ? (r.ok ? '✓' : '✗') : '●'}</i> <code>{e.name}</code>{e.summary && <span> — {e.summary}</span>}</div>;
