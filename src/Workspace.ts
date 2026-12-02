@@ -1,20 +1,23 @@
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { Agent, type ChatEvent } from './Agent.js';
 import { changedFiles, type ChangedFile } from './DiffService.js';
 import { GitRefWatcher } from './GitRefWatcher.js';
 import { git } from './git.js';
-import { githubToken, getPR } from './github.js';
+import { defaultBranch, githubToken, getPR, openPullRequest, toRepo, validRepo } from './github.js';
 import { PlanStore, PlanWatcher, type Plan } from './Plandoc.js';
 import { CriteriaStore, CRITERIA, type CriteriaState } from './ReviewCriteria.js';
-import { prReviewPrompt, selfPrompt } from './reviewPrompt.js';
+import { prReviewPrompt, selfPrompt, workspacePrompt } from './reviewPrompt.js';
 import { selfPlan } from './selfPlan.js';
 import { barePath, wsPaths, PROJECT_ROOT, REPOS_DIR, WORKSPACES_DIR } from './paths.js';
 
 export interface WorkspaceMeta {
-  id: string; name: string; kind: 'pr' | 'self'; cwd: string; base: string;
+  id: string; name: string; kind: 'pr' | 'self' | 'custom'; cwd: string; base: string;
   repo?: string; number?: number; title?: string; baseRef?: string; url?: string;
-  sessionId?: string; state: 'preparing' | 'ready' | 'error'; error?: string; started?: boolean;
+  sessionId?: string; createdAt?: number; state: 'preparing' | 'ready' | 'error'; error?: string; started?: boolean;
+  prBranch?: string;
 }
 export interface Snapshot { meta: WorkspaceMeta; plan: Plan; criteria: CriteriaState; files: ChangedFile[]; chat: ChatEvent[]; busy: boolean }
 
@@ -23,6 +26,8 @@ export class Workspace extends EventEmitter {
   files: ChangedFile[] = []; chat: ChatEvent[] = [];
   private agent?: Agent; private pw?: PlanWatcher; private gw?: GitRefWatcher;
   private saveT?: NodeJS.Timeout;
+  /** Clone-form token: memory only, never written to meta. */
+  token?: string;
 
   constructor(public meta: WorkspaceMeta) {
     super();
@@ -58,10 +63,10 @@ export class Workspace extends EventEmitter {
 
   private getAgent(): Agent {
     if (this.agent) return this.agent;
-    const m = this.meta, self = m.kind === 'self';
+    const m = this.meta, pr = m.kind === 'pr';
     const a = new Agent({
-      cwd: m.cwd, plan: this.plan, criteria: this.criteria, readOnly: !self, sessionId: m.sessionId,
-      systemPrompt: self ? selfPrompt : prReviewPrompt({ repo: m.repo!, number: m.number!, title: m.title!, baseRef: m.baseRef! }),
+      cwd: m.cwd, plan: this.plan, criteria: this.criteria, readOnly: pr, sessionId: m.sessionId,
+      systemPrompt: m.kind === 'self' ? selfPrompt : m.kind === 'custom' ? workspacePrompt(m.name) : prReviewPrompt({ repo: m.repo!, number: m.number!, title: m.title!, baseRef: m.baseRef! }),
     });
     a.on('event', (e: ChatEvent) => { this.chat.push(e); this.emit('chat', e); this.scheduleSave(); });
     a.on('criteria', (c) => this.emit('criteria', c));
@@ -83,12 +88,47 @@ export class Workspace extends EventEmitter {
     void a.send(text);
   }
 
-  /** First message of a PR review. */
+  /** First message: review a PR, or map an existing codebase. */
   async startReview() {
     if (this.meta.started) return;
     this.meta.started = true; this.saveMeta();
-    await this.chatSend(`Review this pull request. Base commit (merge-base): ${this.meta.base}. Build the diagram, fill in every checklist criterion, then summarise.`);
+    await this.chatSend(this.meta.kind === 'pr'
+      ? `Review this pull request. Base commit (merge-base): ${this.meta.base}. Build the diagram, fill in every checklist criterion, then summarise.`
+      : 'Map this codebase: read the code, build the diagram of its main concepts grouped under top-level areas, all with state "existing", then summarise.');
   }
+
+  /** First call: branch, commit everything, push, open a PR. Later calls: commit + push to that branch. */
+  async createPR(title: string, body = '') {
+    const m = this.meta, cwd = m.cwd;
+    if (m.kind !== 'custom' || m.state !== 'ready') throw new Error('Only ready codebase workspaces can open PRs');
+    if (this.busy) throw new Error('Wait for the agent to finish');
+    const repo = m.repo ?? toRepo((await git(['remote', 'get-url', 'origin'], cwd).catch(() => '')).trim());
+    if (!validRepo(repo)) throw new Error('This workspace has no GitHub origin remote');
+    const tok = this.token || githubToken();
+    const dirty = (await git(['status', '--porcelain'], cwd)).trim() !== '';
+    if (!m.url && !title) throw new Error('Give the PR a title');
+    if (!m.prBranch) {
+      if (!dirty) throw new Error('No changes to put in a PR');
+      const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 30) || 'change';
+      const branch = `review-assistant/${slug}-${Date.now().toString(36)}`;
+      await git(['checkout', '-q', '-b', branch], cwd);
+      await git(['add', '-A'], cwd);
+      await git(['commit', '-q', '-m', title], cwd);
+      m.prBranch = branch; this.saveMeta();
+    } else {
+      if ((await git(['rev-parse', '--abbrev-ref', 'HEAD'], cwd)).trim() !== m.prBranch) throw new Error(`Check out ${m.prBranch} first`);
+      if (dirty) { await git(['add', '-A'], cwd); await git(['commit', '-q', '-m', title || 'Update from Review Assistant'], cwd); }
+    }
+    await git(['push', '-q', 'origin', m.prBranch], cwd, tok);
+    // Retries after a failed push or PR call land here too, so the PR is always opened once.
+    if (!m.url) {
+      const base = m.baseRef || await defaultBranch(repo, tok);
+      m.url = await openPullRequest(repo, { title, body, head: m.prBranch, base }, tok); this.saveMeta();
+    }
+    return m.url;
+  }
+
+  get busy() { return !!this.agent?.busy; }
 
   abort() { this.agent?.stop(); }
 
@@ -113,13 +153,14 @@ export class WorkspaceRegistry extends EventEmitter {
     for (const id of fs.readdirSync(WORKSPACES_DIR)) {
       try {
         const meta: WorkspaceMeta = JSON.parse(fs.readFileSync(wsPaths(id).meta, 'utf8'));
+        meta.createdAt ??= fs.statSync(wsPaths(id).meta).mtimeMs;
         if (meta.state === 'preparing') { meta.state = 'error'; meta.error = 'Interrupted during preparation'; }
         this.add(new Workspace(meta));
       } catch { /* skip junk */ }
     }
     if (!this.workspaces.has('self')) {
       const p = wsPaths('self'); fs.mkdirSync(p.dir, { recursive: true });
-      const w = new Workspace({ id: 'self', name: 'Build Review Assistant app', kind: 'self', cwd: PROJECT_ROOT, base: 'HEAD', state: 'ready' });
+      const w = new Workspace({ id: 'self', name: 'Build Review Assistant app', kind: 'self', cwd: PROJECT_ROOT, base: 'HEAD', state: 'ready', createdAt: Date.now() });
       w.saveMeta(); w.plan.write(selfPlan);
       this.add(w);
     }
@@ -136,13 +177,42 @@ export class WorkspaceRegistry extends EventEmitter {
     const fwd = (type: string) => (data: unknown) => this.emit('event', { type, id: w.meta.id, data });
     w.on('plan', fwd('plan')); w.on('criteria', fwd('criteria')); w.on('files', fwd('files'));
     w.on('chat', fwd('chat')); w.on('status', fwd('status'));
+    w.on('status', () => this.emit('event', { type: 'workspaces' })); // refresh running/idle dots
   }
 
-  list() { return [...this.workspaces.values()].map((w) => w.meta); }
+  list() { return [...this.workspaces.values()].map((w) => ({ ...w.meta, busy: w.busy })); }
 
   get(id: string) {
     const w = this.workspaces.get(id);
     if (!w) throw new Error(`No such workspace ${id}`);
+    return w;
+  }
+
+  /** A workspace made from just a name: its own git-initialised scratch folder, or an existing folder you point at. */
+  async createCustom(name: string, folder?: string): Promise<Workspace> {
+    name = name.trim().slice(0, 80);
+    if (!name) throw new Error('Give the workspace a name');
+    const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 30) || 'workspace';
+    const id = `ws-${slug}-${Date.now().toString(36)}`;
+    const p = wsPaths(id);
+    let cwd = p.checkout;
+    const f = folder?.trim();
+    if (f) {
+      cwd = path.resolve(f.startsWith('~') ? path.join(os.homedir(), f.slice(1)) : f);
+      if (!path.isAbsolute(f) && !f.startsWith('~')) throw new Error('Folder must be an absolute path');
+      if (!fs.existsSync(cwd) || !fs.statSync(cwd).isDirectory()) throw new Error(`Not a directory: ${cwd}`);
+    } else {
+      fs.mkdirSync(cwd, { recursive: true });
+      await git(['init', '-q'], cwd);
+    }
+    fs.mkdirSync(p.dir, { recursive: true });
+    // Pin the diff base to the starting commit so later commits (e.g. Create PR) stay in the diff.
+    const base = f ? (await git(['rev-parse', 'HEAD'], cwd).catch(() => '')).trim() || 'HEAD' : 'HEAD';
+    const w = new Workspace({ id, name, kind: 'custom', cwd, base, state: 'ready', createdAt: Date.now() });
+    w.saveMeta(); this.add(w);
+    await w.open();
+    this.emit('event', { type: 'workspaces' });
+    if (f) await w.startReview();
     return w;
   }
 
@@ -155,7 +225,7 @@ export class WorkspaceRegistry extends EventEmitter {
     const p = wsPaths(id); fs.mkdirSync(p.dir, { recursive: true });
     const w = new Workspace({
       id, name: `${repo}#${number}: ${pr.title}`, kind: 'pr', cwd: p.checkout, base: '', repo, number,
-      title: pr.title, baseRef: pr.baseRef, url: pr.url, state: 'preparing',
+      title: pr.title, baseRef: pr.baseRef, url: pr.url, state: 'preparing', createdAt: Date.now(),
     });
     w.saveMeta(); this.add(w); this.emit('event', { type: 'workspaces' });
     void (async () => {
@@ -166,6 +236,35 @@ export class WorkspaceRegistry extends EventEmitter {
         await git(['fetch', 'origin', `+pull/${number}/head:refs/pr/${number}`, `+refs/heads/${pr.baseRef}:refs/base/${id}`], bare, tok);
         await git(['worktree', 'add', '--detach', p.checkout, `refs/pr/${number}`], bare);
         w.meta.base = (await git(['merge-base', `refs/base/${id}`, 'HEAD'], p.checkout)).trim();
+        w.meta.state = 'ready'; w.saveMeta();
+        await w.open();
+        this.emit('event', { type: 'workspaces' });
+        await w.startReview();
+      } catch (e: any) {
+        w.meta.state = 'error'; w.meta.error = e.message; w.saveMeta();
+        this.emit('event', { type: 'workspaces' });
+      }
+    })();
+    return w;
+  }
+
+  /** Clone (cached bare repo), add a detached worktree on the default or named branch, as a codebase workspace. */
+  async startRepo(repo: string, branch?: string, token?: string): Promise<Workspace> {
+    const id = `repo-${repo.replace('/', '__')}__${branch ? branch.replace(/[^\w.-]+/g, '-') : 'default'}`;
+    const existing = this.workspaces.get(id);
+    if (existing) return existing;
+    const p = wsPaths(id); fs.mkdirSync(p.dir, { recursive: true });
+    const w = new Workspace({ id, name: repo,kind: 'custom', cwd: p.checkout, base: 'HEAD', repo, baseRef: branch, state: 'preparing', createdAt: Date.now() });
+    w.token = token;
+    w.saveMeta(); this.add(w); this.emit('event', { type: 'workspaces' });
+    void (async () => {
+      try {
+        const bare = barePath(repo), tok = token || githubToken();
+        const url = `https://github.com/${repo}.git`;
+        if (!fs.existsSync(bare)) await git(['clone', '--bare', '--filter=blob:none', url, bare], undefined, tok);
+        await git(['fetch', 'origin', `+${branch ? `refs/heads/${branch}` : 'HEAD'}:refs/ws/${id}`], bare, tok);
+        await git(['worktree', 'add', '--detach', p.checkout, `refs/ws/${id}`], bare);
+        w.meta.base = (await git(['rev-parse', 'HEAD'], p.checkout)).trim();
         w.meta.state = 'ready'; w.saveMeta();
         await w.open();
         this.emit('event', { type: 'workspaces' });

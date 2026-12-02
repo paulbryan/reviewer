@@ -1,5 +1,5 @@
 :root { --bg:#14161a; --panel:#1c1f26; --line:#2b303a; --text:#e6e8ec; --muted:#8b93a1; --accent:#3b82f6; --edge:#6b7587;
-  --green:#3fb950; --orange:#e8913a; --red:#f85149; --blue:#58a6ff; --yes:#12351f; --no:#3d1717; color-scheme: dark; }
+  --green:#3fb950; --orange:#e8913a; --amber:#f0b429; --red:#f85149; --blue:#58a6ff; --yes:#12351f; --no:#3d1717; color-scheme: dark; }
 :root[data-theme=light] { --bg:#f6f7f9; --panel:#fff; --line:#d7dbe2; --text:#1b1f27; --muted:#5f6877; --edge:#8892a3; --yes:#dcf5e3; --no:#fde0df; color-scheme: light; }
 * { box-sizing: border-box }
 html,body,#root { height:100%; margin:0 }
@@ -11,6 +11,7 @@ button.ghost { background:none; border:none }
 .app { display:flex; flex-direction:column; height:100% }
 header { display:flex; align-items:center; gap:12px; padding:6px 12px; border-bottom:1px solid var(--line) }
 .title { color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.prform { margin-left:auto; display:flex; gap:6px; align-items:center; flex:none } .prform input { width:180px; font-size:12px; padding:4px 8px } .prform button { padding:4px 10px; font-size:12px } .prform a { color:var(--accent); font-size:12px }
 main { flex:1; display:flex; flex-direction:column; min-height:0 }
 .canvas { flex:1.4; position:relative; min-height:0; border-bottom:1px solid var(--line) }
 .lower { flex:1; display:flex; min-height:0 }
@@ -22,30 +23,60 @@ footer { display:flex; gap:16px; padding:3px 12px; background:#1d4ed8; color:#ff
 .pnode.group { background:color-mix(in srgb, var(--panel) 55%, transparent) }
 .pnode.proposed { border:1px dashed var(--orange); border-left:4px dashed var(--orange) }
 .pnode.changed { border-left:4px solid var(--green) }
-.pnode.selected { outline:2px solid var(--accent) }
+.legend { display:flex; gap:10px; font-size:11px; color:var(--muted); background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:4px 8px }
+.legend span { display:flex; align-items:center; gap:4px } .legend i { width:12px; height:10px; border-radius:2px; border:1px solid var(--line) }
+.legend i.proposed { border:1px dashed var(--orange); border-left:3px dashed var(--orange) } .legend i.changed { border-left:3px solid var(--green) }
+.pnode.selected { border-color:var(--accent); border-left-color:var(--accent); box-shadow:0 0 0 1px var(--accent) }
 .ptitle { font-weight:600 } .pdesc { color:var(--muted); font-size:12px; margin-top:2px }
 .chips { display:flex; flex-wrap:wrap; gap:4px; margin-top:6px }
 .chip { font:11px ui-monospace,monospace; padding:1px 6px; border-radius:4px; border:1px solid var(--line); max-width:120px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
 .chip b { margin-left:5px }
-.chip.M { border-color:var(--orange); color:var(--orange) } .chip.A,.chip.U { border-color:var(--green); color:var(--green) } .chip.D { border-color:var(--red); color:var(--red) }
+.chip.M { border-color:var(--amber); color:var(--amber) } .chip.A,.chip.U { border-color:var(--green); color:var(--green) } .chip.D { border-color:var(--red); color:var(--red) }
 .checklist { width:300px; flex:none; overflow:auto; padding:10px; border-right:1px solid var(--line); display:flex; flex-direction:column; gap:8px }
 .checklist small,.panel small { color:var(--muted); letter-spacing:.08em }
 .crit { border:1px solid var(--line); border-radius:8px; padding:6px 8px } .crit.yes { background:var(--yes) } .crit.no { background:var(--no) }
 .crow { display:flex; justify-content:space-between; gap:8px } .pill { font-style:normal; font-size:11px; padding:0 8px; border-radius:99px; border:1px solid var(--line); height:18px }
 .reason { font-size:12px; color:var(--muted); margin-top:3px }
 .chat { flex:1; display:flex; flex-direction:column; min-width:0 }
+.proposalbar { display:flex; gap:6px; align-self:flex-start } .proposalbar button { font-size:12px; padding:4px 10px }
 .log { flex:1; overflow:auto; padding:10px; display:flex; flex-direction:column; gap:6px }
 .msg { padding:6px 10px; border-radius:8px; white-space:pre-wrap; max-width:90% } .msg.user { background:var(--accent); color:#fff; align-self:flex-end } .msg.bot { background:var(--panel); border:1px solid var(--line) } .errmsg { color:var(--red); border:1px solid var(--red) }
-.tool { font:12px ui-monospace,monospace; color:var(--muted) } .tool span { opacity:.7 } .tool.ok::after { content:' ✓'; color:var(--green) } .tool.fail::after { content:' ✗'; color:var(--red) }
+.tool { font:12px ui-monospace,monospace; color:var(--muted) } .tool span { opacity:.8 } .tool i { font-style:normal } .tool.ok i { color:var(--green) } .tool.fail i { color:var(--red) } .thinking { opacity:.8 }
 .inputrow { display:flex; gap:8px; padding:8px; border-top:1px solid var(--line) } .inputrow textarea { flex:1; resize:none }
 .scrim { position:fixed; inset:0; background:#0006; z-index:10 }
 .panel { position:fixed; top:0; bottom:0; left:0; width:min(380px,100%); background:var(--bg); border-right:1px solid var(--line); z-index:11; transform:translateX(-100%); transition:transform .2s; display:flex; flex-direction:column }
 .panel.open { transform:none }
 .phead { display:flex; justify-content:space-between; padding:12px 14px } .phead h2 { margin:0; font-size:18px }
-.tabs { display:flex; gap:4px; padding:0 14px } .tabs .on { background:var(--accent); border-color:var(--accent); color:#fff }
+.tabs { display:flex; gap:4px; padding:0 14px; border-bottom:1px solid var(--line) } .tabs button { background:none; border:none; border-bottom:2px solid transparent; border-radius:0 } .tabs .on { border-bottom-color:var(--accent) }
+button.add { background:var(--green); border-color:var(--green); color:#fff }
 .pbody { flex:1; overflow:auto; padding:12px 14px; display:flex; flex-direction:column; gap:10px }
 .row { display:flex; gap:6px } .row input,.row select { flex:1; min-width:0 }
 .card { border:1px solid var(--line); background:var(--panel); border-radius:8px; padding:10px; display:flex; flex-direction:column; gap:6px } .card.cur { border-color:var(--accent) }
 .muted { color:var(--muted) } .pfoot { padding:12px 14px; border-top:1px solid var(--line) }
 .react-flow { --xy-background-color:var(--bg); --xy-background-pattern-dot-color-default:var(--line); --xy-controls-button-background-color-default:var(--panel); --xy-controls-button-color-default:var(--text); --xy-controls-button-border-color-default:var(--line); --xy-edge-label-background-color-default:var(--bg); --xy-edge-label-color-default:var(--muted) }
 .react-flow__node-box { padding:0; border:none; background:none }
+
+.graphwrap { width:100%; height:100% }
+.badge { position:absolute; top:6px; right:8px; font:10px ui-monospace,monospace; color:var(--muted); border:1px solid var(--line); border-radius:4px; padding:0 5px }
+.chip { cursor:pointer } .chip:hover { background:color-mix(in srgb, var(--accent) 18%, transparent) }
+.popover { position:absolute; z-index:6; width:290px; background:#fff; border-radius:8px; padding:6px; box-shadow:0 6px 24px #0007 }
+.popover input { width:100%; background:#fff; color:#111; border:1px solid #cfd4dc }
+.msg.bot p { margin:0 0 6px } .msg.bot ul { margin:2px 0 6px; padding-left:20px } .msg.bot code,.tool code { font:12px ui-monospace,monospace }
+.card.hov { cursor:pointer } .card.hov:hover { border-color:var(--accent); background:color-mix(in srgb, var(--accent) 8%, var(--panel)) }
+.prcard { flex-direction:row; align-items:center; gap:10px } .prinfo { flex:1; min-width:0; display:flex; flex-direction:column } .prtitle { overflow:hidden; text-overflow:ellipsis; white-space:nowrap } .prnum { color:var(--blue) }
+.wsform { display:flex; flex-direction:column; gap:6px } .wsform .small { font-size:12px }
+.wsrow { flex-direction:row; align-items:center; gap:8px } .wsinfo { flex:1; min-width:0; display:flex; flex-direction:column } .wsname { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.dot { width:9px; height:9px; border-radius:50%; background:var(--green); box-shadow:0 0 6px var(--green); flex:none }
+button.icon { padding:2px 8px; background:none } button.icon:disabled { opacity:.25 }
+.modalscrim { display:grid; place-items:center; z-index:20 }
+.modal { width:min(1100px,94vw); height:min(720px,86vh); background:var(--panel); border:1px solid var(--line); border-radius:10px; display:flex; flex-direction:column; overflow:hidden }
+.mhead { display:flex; justify-content:space-between; align-items:center; padding:8px 14px; border-bottom:1px solid var(--line) }
+.mbody { flex:1; display:flex; min-height:0 }
+.flist { list-style:none; margin:0; padding:6px; width:240px; flex:none; overflow:auto; border-right:1px solid var(--line) }
+.flist li { display:flex; justify-content:space-between; gap:8px; padding:5px 8px; border-radius:6px; cursor:pointer; font:12px ui-monospace,monospace } .flist li:hover { background:var(--bg) } .flist li.cur { background:var(--accent); color:#fff }
+.st.M { color:var(--amber) } .st.A,.st.U { color:var(--green) } .st.D { color:var(--red) } .flist li.cur .st { color:#fff }
+.diffpane { flex:1; overflow:auto; min-width:0 } .dpath { padding:6px 12px; font:12px ui-monospace,monospace; color:var(--muted); border-bottom:1px solid var(--line); position:sticky; top:0; background:var(--panel) } .pad { padding:16px }
+table.diff { border-collapse:collapse; font:12px/1.5 ui-monospace,monospace; min-width:100% }
+table.diff td.ln { width:1%; min-width:44px; text-align:right; padding:0 8px; color:var(--muted); user-select:none; border-right:1px solid var(--line) }
+table.diff td.code { white-space:pre; padding:0 8px } table.diff td.code span { opacity:.6; display:inline-block; width:1.2ch }
+table.diff tr.add { background:color-mix(in srgb, var(--green) 20%, transparent) } table.diff tr.del { background:color-mix(in srgb, var(--red) 20%, transparent) } table.diff tr.hunk { background:color-mix(in srgb, var(--accent) 14%, transparent); color:var(--muted) }

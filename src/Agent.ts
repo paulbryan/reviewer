@@ -54,14 +54,17 @@ export class Agent extends EventEmitter {
               parent: z.string().nullable().optional().describe('parent node id for nesting, null for top level'),
               files: z.array(z.string()).optional().describe('repo-relative file paths'),
               state: z.enum(['existing', 'proposed', 'changed']).optional(),
+              badge: z.string().max(12).optional().describe('tiny corner tag on the box, e.g. txt, api, db, ui'),
               from: z.string().optional(), to: z.string().optional(), label: z.string().optional(),
+              both: z.boolean().optional().describe('add_edge: arrowheads on both ends (two-way link)'),
             })).min(1),
           },
           async ({ ops }) => {
             const { plan, errors } = await o.plan.apply(ops);
             return text(errors.length ? `Applied with problems:\n${errors.join('\n')}` : `OK (${plan.nodes.length} nodes, ${plan.edges.length} edges)`, errors.length > 0);
           }),
-        tool('set_review_criteria_verdict', 'Set a review checklist item to yes or no, with a one-sentence reason.',
+        // The review checklist only applies to (read-only) PR reviews.
+        ...(o.readOnly ? [tool('set_review_criteria_verdict', 'Set a review checklist item to yes or no, with a one-sentence reason.',
           { criterion: z.string().describe('tests | security | style | docs | scope'), verdict: z.enum(['yes', 'no']), reason: z.string() },
           async (a) => {
             try {
@@ -69,7 +72,7 @@ export class Agent extends EventEmitter {
               this.emit('criteria', s as CriteriaState);
               return text('Recorded.');
             } catch (e: any) { return text(e.message, true); }
-          }),
+          })] : []),
       ],
     });
   }
@@ -99,7 +102,7 @@ export class Agent extends EventEmitter {
           systemPrompt: { type: 'preset', preset: 'claude_code', append: this.o.systemPrompt },
           mcpServers: { review: this.server },
           tools: this.o.readOnly ? ['Read', 'Grep', 'Glob', 'Bash'] : undefined,
-          allowedTools: ['mcp__review__view_plandoc', 'mcp__review__edit_plandoc', 'mcp__review__set_review_criteria_verdict', 'Read', 'Grep', 'Glob'],
+          allowedTools: ['mcp__review__view_plandoc', 'mcp__review__edit_plandoc', ...(this.o.readOnly ? ['mcp__review__set_review_criteria_verdict'] : []), 'Read', 'Grep', 'Glob'],
           permissionMode: this.o.readOnly ? 'default' : 'acceptEdits',
           canUseTool: this.canUse,
           settingSources: [],

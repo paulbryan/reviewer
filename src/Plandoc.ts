@@ -3,14 +3,14 @@ import path from 'node:path';
 import { EventEmitter } from 'node:events';
 
 export type NodeState = 'existing' | 'proposed' | 'changed';
-export interface PlanNode { id: string; title: string; description?: string; parent?: string | null; files?: string[]; state?: NodeState }
-export interface PlanEdge { from: string; to: string; label?: string }
+export interface PlanNode { id: string; title: string; description?: string; parent?: string | null; files?: string[]; state?: NodeState; badge?: string }
+export interface PlanEdge { from: string; to: string; label?: string; both?: boolean }
 export interface Plan { nodes: PlanNode[]; edges: PlanEdge[] }
 
 export interface PlanOp {
   op: 'add_node' | 'update_node' | 'remove_node' | 'add_edge' | 'remove_edge';
   id?: string; title?: string; description?: string; parent?: string | null;
-  files?: string[]; state?: NodeState; from?: string; to?: string; label?: string;
+  files?: string[]; state?: NodeState; badge?: string; both?: boolean; from?: string; to?: string; label?: string;
 }
 
 export const emptyPlan = (): Plan => ({ nodes: [], edges: [] });
@@ -37,7 +37,7 @@ export function applyOps(input: Plan, ops: PlanOp[]): { plan: Plan; errors: stri
         if (!o.id || !o.title) return err('id and title required');
         if (find(o.id)) return err(`node "${o.id}" already exists; use update_node`);
         if (o.parent && !find(o.parent)) return err(`parent "${o.parent}" not found (add parents first)`);
-        plan.nodes.push({ id: o.id, title: o.title, description: o.description, parent: o.parent ?? null, files: o.files ?? [], state: o.state ?? 'existing' });
+        plan.nodes.push({ id: o.id, title: o.title, description: o.description, parent: o.parent ?? null, files: o.files ?? [], state: o.state ?? 'existing', badge: o.badge });
         return;
       }
       case 'update_node': {
@@ -52,6 +52,7 @@ export function applyOps(input: Plan, ops: PlanOp[]): { plan: Plan; errors: stri
         if (o.description !== undefined) n.description = o.description;
         if (o.files !== undefined) n.files = o.files;
         if (o.state !== undefined) n.state = o.state;
+        if (o.badge !== undefined) n.badge = o.badge;
         return;
       }
       case 'remove_node': {
@@ -64,7 +65,7 @@ export function applyOps(input: Plan, ops: PlanOp[]): { plan: Plan; errors: stri
       case 'add_edge': {
         if (!find(o.from) || !find(o.to)) return err('from and to must be existing node ids');
         if (!plan.edges.some((e) => e.from === o.from && e.to === o.to && e.label === o.label))
-          plan.edges.push({ from: o.from!, to: o.to!, label: o.label });
+          plan.edges.push({ from: o.from!, to: o.to!, label: o.label, ...(o.both ? { both: true } : {}) });
         return;
       }
       case 'remove_edge': {
