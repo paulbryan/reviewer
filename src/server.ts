@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { createServer as createVite } from 'vite';
-import { listOpenPRs, toRepo, validRepo } from './github.js';
+import { listOpenPRs, mergeMethods, toRepo, validRepo } from './github.js';
 import { CRITERIA, type WorkspaceRegistry } from './Workspace.js';
 import { fileDiff } from './DiffService.js';
 import { PROJECT_ROOT } from './paths.js';
@@ -61,6 +61,12 @@ export async function startUiServer(reg: WorkspaceRegistry, port: number) {
             if (branch && !/^(?!-)(?!.*\.\.)[\w./-]+$/.test(branch)) throw new Error('Invalid branch name');
             const w = await reg.startRepo(repo, branch, m.token ? String(m.token).trim() : undefined); send(ws, { type: 'started', id: w.meta.id }); break;
           }
+          case 'mergeMethods': { const w = reg.get(m.id); send(ws, { type: 'mergeMethods', id: m.id, methods: await mergeMethods(w.meta.repo ?? '') }); break; }
+          case 'mergePR': {
+            if (!['merge', 'squash', 'rebase'].includes(m.method)) throw new Error('Unknown merge method');
+            await reg.get(m.id).mergePR(m.method);
+            wss.clients.forEach(sendState); send(ws, { type: 'merged', id: m.id }); break;
+          }
           case 'createPR': {
             const url = await reg.get(m.id).createPR(String(m.title ?? '').trim().slice(0, 200), String(m.body ?? '').slice(0, 20000));
             wss.clients.forEach(sendState); send(ws, { type: 'prDone', id: m.id, url }); break;
@@ -73,6 +79,10 @@ export async function startUiServer(reg: WorkspaceRegistry, port: number) {
           case 'select': { const w = reg.get(m.id); await w.open(); send(ws, { type: 'snapshot', id: m.id, data: w.snapshot() }); break; }
           case 'chat': await reg.get(m.id).chatSend(String(m.text ?? '').slice(0, 20000)); break;
           case 'abort': reg.get(m.id).abort(); break;
+          case 'answer': {
+            const answers = Object.fromEntries(Object.entries(m.answers ?? {}).map(([q, a]) => [String(q).slice(0, 2000), String(a).slice(0, 4000)]));
+            reg.get(m.id).answer(String(m.qid ?? ''), answers); break;
+          }
           case 'remove': await reg.remove(m.id); break;
         }
       } catch (e: any) { send(ws, { type: 'error', text: e.message }); }
