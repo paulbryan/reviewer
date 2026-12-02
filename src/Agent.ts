@@ -10,7 +10,10 @@ export type ChatEvent =
   | { kind: 'tool'; id: string; name: string; summary: string }
   | { kind: 'tool_result'; id: string; ok: boolean; text: string }
   | { kind: 'error'; text: string }
+  | { kind: 'ask'; id: string; questions: AskQuestion[] }
+  | { kind: 'answer'; id: string; answers: Record<string, string> }
   | { kind: 'done' };
+export interface AskQuestion { question: string; header?: string; multiSelect?: boolean; options: { label: string; description?: string }[] }
 
 export interface AgentOptions {
   cwd: string;
@@ -77,7 +80,24 @@ export class Agent extends EventEmitter {
     });
   }
 
-  private canUse: CanUseTool = async (name, input) => {
+  /** AskUserQuestion calls waiting for a click in the UI, by tool-use id. */
+  private pending = new Map<string, (answers?: Record<string, string>) => void>();
+
+  answer(id: string, answers: Record<string, string>) { this.pending.get(id)?.(answers); }
+
+  private canUse: CanUseTool = async (name, input, { signal, toolUseID }) => {
+    if (name === 'AskUserQuestion') {
+      const questions = (input.questions ?? []) as AskQuestion[];
+      this.emit('event', { kind: 'ask', id: toolUseID, questions } satisfies ChatEvent);
+      const answers = await new Promise<Record<string, string> | undefined>((resolve) => {
+        this.pending.set(toolUseID, resolve);
+        signal.addEventListener('abort', () => resolve(undefined), { once: true });
+      });
+      this.pending.delete(toolUseID);
+      if (!answers) return { behavior: 'deny', message: 'The user dismissed the question.' };
+      this.emit('event', { kind: 'answer', id: toolUseID, answers } satisfies ChatEvent);
+      return { behavior: 'allow', updatedInput: { ...input, answers } };
+    }
     if (name === 'Bash' && this.o.readOnly) {
       const cmd = String(input.command ?? '').trim();
       if (SAFE_GIT.test(cmd) && !SHELL_META.test(cmd)) return { behavior: 'allow', updatedInput: input };
@@ -86,7 +106,7 @@ export class Agent extends EventEmitter {
     return { behavior: 'allow', updatedInput: input };
   };
 
-  stop() { this.abort?.abort(); }
+  stop() { this.abort?.abort(); for (const r of this.pending.values()) r(undefined); }
 
   async send(prompt: string) {
     if (this.busy) throw new Error('Agent is busy');
@@ -101,7 +121,7 @@ export class Agent extends EventEmitter {
           model: this.o.model,
           systemPrompt: { type: 'preset', preset: 'claude_code', append: this.o.systemPrompt },
           mcpServers: { review: this.server },
-          tools: this.o.readOnly ? ['Read', 'Grep', 'Glob', 'Bash'] : undefined,
+          tools: this.o.readOnly ? ['Read', 'Grep', 'Glob', 'Bash', 'AskUserQuestion'] : undefined,
           allowedTools: ['mcp__review__view_plandoc', 'mcp__review__edit_plandoc', ...(this.o.readOnly ? ['mcp__review__set_review_criteria_verdict'] : []), 'Read', 'Grep', 'Glob'],
           permissionMode: this.o.readOnly ? 'default' : 'acceptEdits',
           canUseTool: this.canUse,

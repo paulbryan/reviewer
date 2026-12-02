@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Graph, type Anchor } from './Graph';
 import { DiffModal } from './Diff';
 import { Md } from './Md';
-import type { ChatEvent, CriteriaState, Meta, PR, Snapshot } from './types';
+import type { AskQuestion, ChatEvent, CriteriaState, Meta, PR, Snapshot } from './types';
 
 interface Crit { id: string; label: string }
 
@@ -53,6 +53,8 @@ export function App() {
   const [prTitle, setPrTitle] = useState('');
   const [prBody, setPrBody] = useState('');
   const [prBusy, setPrBusy] = useState(false);
+  const [merge, setMerge] = useState<'loading' | 'merging' | string[]>();
+  const prTitleRef = useRef<HTMLInputElement>(null);
   const [selNode, setSelNode] = useState<string>();
   const [anchor, setAnchor] = useState<Anchor>();
   const [ask, setAsk] = useState('');
@@ -73,6 +75,8 @@ export function App() {
         break;
       case 'repoAdded': setRepo(m.repo); break;
       case 'prDone': setPrBusy(false); setPrTitle(''); setPrBody(''); break;
+      case 'mergeMethods': if (m.id === activeRef.current) setMerge((s) => (s === 'loading' ? m.methods : s)); break;
+      case 'merged': setMerge(undefined); break;
       case 'prs': setPrs((p) => ({ ...p, [m.repo]: m.prs })); setErr(undefined); break;
       case 'started': select(m.id); setPanel(false); setStarting(undefined); setWsName(''); setWsFolder(''); setCloneRepo(''); setCloneBranch(''); setCloneToken(''); break;
       case 'snapshot': if (m.id === activeRef.current) setSnap(m.data); break;
@@ -82,14 +86,14 @@ export function App() {
       case 'chat': if (m.id === activeRef.current) setSnap((s) => s && { ...s, chat: [...s.chat, m.data], busy: m.data.kind === 'done' ? false : s.busy }); break;
       case 'status': if (m.id === activeRef.current) setSnap((s) => s && { ...s, busy: m.data === 'working' }); break;
       case 'diff': if (m.id === activeRef.current) setDiffs((d) => ({ ...d, [m.path]: m.text })); break;
-      case 'error': setErr(m.text); setStarting(undefined); setPrBusy(false); break;
+      case 'error': setErr(m.text); setStarting(undefined); setPrBusy(false); setMerge(undefined); break;
     }
   });
   const snapRef = useRef(snap); snapRef.current = snap;
 
   function select(id: string) {
     setActiveId(id); activeRef.current = id; localStorage.setItem('ws', id);
-    setSnap(undefined); snapRef.current = undefined; setSelNode(undefined); setDiffReq(undefined); setDiffs({});
+    setSnap(undefined); snapRef.current = undefined; setSelNode(undefined); setDiffReq(undefined); setDiffs({}); setMerge(undefined);
     send({ type: 'select', id });
   }
   useEffect(() => { document.documentElement.dataset.theme = light ? 'light' : 'dark'; localStorage.setItem('theme', light ? 'light' : 'dark'); }, [light]);
@@ -121,6 +125,34 @@ export function App() {
       <header>
         <button className="ghost" onClick={() => setPanel(true)}>☰ Review Assistant</button>
         <span className="title">{snap?.meta.name ?? 'Select or create a workspace to start'}</span>
+        {snap && active && active.kind === 'pr' && active.state === 'ready' && (
+          <div className="mergewrap">
+            {active.url && <a href={active.url} target="_blank" rel="noreferrer">PR ↗</a>}
+            {active.merged ? <span className="merged">Merged ✓</span> : (
+              <button className="primary" disabled={snap.busy || !!merge} title={snap.busy ? 'Wait for the review to finish' : undefined}
+                onClick={() => { setMerge('loading'); send({ type: 'mergeMethods', id: active.id }); }}>
+                {merge === 'loading' ? 'Checking…' : merge === 'merging' ? 'Merging…' : 'Merge PR…'}
+              </button>
+            )}
+            {Array.isArray(merge) && (() => {
+              const noes = crits.filter((c) => snap.criteria[c.id]?.verdict === 'no');
+              const pending = crits.filter((c) => (snap.criteria[c.id]?.verdict ?? 'pending') === 'pending').length;
+              const names: Record<string, string> = { merge: 'Create merge commit', squash: 'Squash and merge', rebase: 'Rebase and merge' };
+              return (
+                <div className="mergebox">
+                  <b>Merge {active.repo}#{active.number}{active.baseRef ? ` into ${active.baseRef}` : ''}?</b>
+                  <small className="muted">Only the reviewed commit is merged; if the PR has new commits, GitHub will refuse.</small>
+                  {noes.length > 0 && <div className="mergewarn">⚠ Review marked No: {noes.map((c) => c.label).join('; ')}</div>}
+                  {pending > 0 && <div className="mergewarn">⚠ {pending} checklist item(s) still pending</div>}
+                  <div className="row">
+                    {merge.map((k) => <button key={k} className="primary" onClick={() => { setMerge('merging'); send({ type: 'mergePR', id: active.id, method: k }); }}>{names[k] ?? k}</button>)}
+                    <button onClick={() => setMerge(undefined)}>Cancel</button>
+                  </div>
+                </div>
+              );
+            })()}
+          </div>
+        )}
         {snap && active && active.kind === 'custom' && active.state === 'ready' && (
           <form className="prform" onSubmit={(e) => {
             e.preventDefault();
@@ -128,7 +160,7 @@ export function App() {
             setPrBusy(true); send({ type: 'createPR', id: active.id, title: prTitle.trim(), body: prBody });
           }}>
             {active.url && <a href={active.url} target="_blank" rel="noreferrer">PR ↗</a>}
-            <input value={prTitle} onChange={(e) => setPrTitle(e.target.value)} placeholder={active.url ? 'Commit message (optional)' : 'PR title'} />
+            <input ref={prTitleRef} value={prTitle} onChange={(e) => setPrTitle(e.target.value)} placeholder={active.url ? 'Commit message (optional)' : 'PR title'} />
             {!active.url && <input value={prBody} onChange={(e) => setPrBody(e.target.value)} placeholder="Description (optional)" />}
             <button className="primary" disabled={prBusy || snap.busy || (!active.url && !prTitle.trim())}
               title={snap.busy ? 'Wait for the agent to finish' : `Commits all ${snap.files.length} changed file(s) in the folder`}>
@@ -156,7 +188,10 @@ export function App() {
           {snap?.meta.kind === 'pr' && <Checklist crits={crits} state={snap.criteria} />}
           {snap && <Chat key={snap.meta.id} chat={snap.chat} busy={snap.busy} ready={snap.meta.state === 'ready'}
             proposed={snap.meta.kind === 'pr' ? 0 : snap.plan.nodes.filter((n) => n.state === 'proposed').length}
-            onSend={(t) => send({ type: 'chat', id: snap.meta.id, text: t })} onStop={() => send({ type: 'abort', id: snap.meta.id })} />}
+            onSend={(t) => send({ type: 'chat', id: snap.meta.id, text: t })}
+            onAnswer={(qid, answers) => send({ type: 'answer', id: snap.meta.id, qid, answers })}
+            prNudge={active?.kind === 'custom' && snap.files.length > 0 ? (active.url ? 'Push update' : `Create PR (${snap.files.length} files)`) : undefined}
+            onPrNudge={() => prTitleRef.current?.focus()} onStop={() => send({ type: 'abort', id: snap.meta.id })} />}
         </section>
       </main>
 
@@ -250,11 +285,59 @@ function Checklist({ crits, state }: { crits: Crit[]; state: CriteriaState }) {
   );
 }
 
-function Chat({ chat, busy, ready, proposed, onSend, onStop }: { chat: ChatEvent[]; busy: boolean; ready: boolean; proposed: number; onSend: (t: string) => void; onStop: () => void }) {
+/** An agent question (AskUserQuestion) as buttons; read-only once answered or no longer waiting. */
+function AskCard({ questions, answers, live, onAnswer }: { questions: AskQuestion[]; answers?: Record<string, string>; live: boolean; onAnswer: (a: Record<string, string>) => void }) {
+  const [picks, setPicks] = useState<Record<string, string[]>>({});
+  const [other, setOther] = useState<Record<string, string>>({});
+  const value = (q: AskQuestion) => [...(picks[q.question] ?? []), ...(other[q.question]?.trim() ? [other[q.question].trim()] : [])].join(', ');
+  const single = questions.length === 1 && !questions[0].multiSelect;
+  const submit = (a: Record<string, string>) => { if (questions.every((q) => a[q.question])) onAnswer(a); };
+  const all = () => Object.fromEntries(questions.map((q) => [q.question, value(q)]));
+  return (
+    <div className="ask">
+      {questions.map((q) => (
+        <div key={q.question} className="askq">
+          <div className="askt">{q.header && <i className="pill">{q.header}</i>} {q.question}</div>
+          {answers ? <div className="aska">→ {answers[q.question] ?? '—'}</div> : !live ? <div className="aska muted">Not answered</div> : (
+            <>
+              <div className="askopts">
+                {q.options.map((o) => {
+                  const on = picks[q.question]?.includes(o.label);
+                  return (
+                    <button key={o.label} className={on ? 'primary' : ''} title={o.description} onClick={() => {
+                      if (single) return submit({ [q.question]: o.label });
+                      setPicks((p) => ({ ...p, [q.question]: q.multiSelect ? (on ? p[q.question].filter((l) => l !== o.label) : [...(p[q.question] ?? []), o.label]) : [o.label] }));
+                    }}><b>{o.label}</b>{o.description && <small>{o.description}</small>}</button>
+                  );
+                })}
+              </div>
+              <input placeholder="Other…" value={other[q.question] ?? ''} onChange={(e) => setOther((s) => ({ ...s, [q.question]: e.target.value }))}
+                onKeyDown={(e) => { if (e.key === 'Enter' && single && other[q.question]?.trim()) submit({ [q.question]: other[q.question].trim() }); }} />
+            </>
+          )}
+        </div>
+      ))}
+      {live && !answers && !single && <button className="primary" disabled={!questions.every((q) => value(q))} onClick={() => submit(all())}>Send answers</button>}
+    </div>
+  );
+}
+
+const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
+
+function Chat({ chat, busy, ready, proposed, prNudge, onSend, onAnswer, onPrNudge, onStop }: {
+  chat: ChatEvent[]; busy: boolean; ready: boolean; proposed: number; prNudge?: string;
+  onSend: (t: string) => void; onAnswer: (qid: string, a: Record<string, string>) => void; onPrNudge: () => void; onStop: () => void;
+}) {
+  // Offer Create PR only right after a turn in which the agent edited files.
+  const lastUser = chat.findLastIndex((e) => e.kind === 'user');
+  const editedLastTurn = chat.slice(lastUser + 1).some((e) => e.kind === 'tool' && EDIT_TOOLS.has(e.name));
   const [text, setText] = useState('');
   const log = useRef<HTMLDivElement>(null);
   useEffect(() => { log.current?.scrollTo({ top: log.current.scrollHeight }); }, [chat.length, busy]);
   const results = new Map(chat.flatMap((e) => (e.kind === 'tool_result' ? [[e.id, e] as const] : [])));
+  const answered = new Map(chat.flatMap((e) => (e.kind === 'answer' ? [[e.id, e.answers] as const] : [])));
+  // Only the newest unanswered question can still be waiting, and only while the agent is busy.
+  const lastAsk = chat.findLastIndex((e) => e.kind === 'ask');
   const submit = () => { if (text.trim() && !busy) { onSend(text.trim()); setText(''); } };
   return (
     <div className="chat">
@@ -267,6 +350,7 @@ function Chat({ chat, busy, ready, proposed, onSend, onStop }: { chat: ChatEvent
             return <div key={i} className={`tool ${r ? (r.ok ? 'ok' : 'fail') : ''}`} title={r?.text}><i>{r ? (r.ok ? '✓' : '✗') : '●'}</i> <code>{e.name}</code>{e.summary && <span> — {e.summary}</span>}</div>;
           }
           if (e.kind === 'error') return <div key={i} className="msg errmsg">{e.text}</div>;
+          if (e.kind === 'ask') return <AskCard key={i} questions={e.questions} answers={answered.get(e.id)} live={busy && i === lastAsk} onAnswer={(a) => onAnswer(e.id, a)} />;
           return null;
         })}
         {busy && <div className="tool thinking">● Thinking…</div>}
@@ -275,6 +359,9 @@ function Chat({ chat, busy, ready, proposed, onSend, onStop }: { chat: ChatEvent
             <button className="primary" onClick={() => onSend('implement')}>Implement ({proposed} proposed)</button>
             <button onClick={() => onSend('discard the proposal')}>Discard</button>
           </div>
+        )}
+        {!busy && ready && proposed === 0 && prNudge && editedLastTurn && (
+          <div className="proposalbar"><button className="primary" onClick={onPrNudge}>{prNudge}</button></div>
         )}
       </div>
       <div className="inputrow">

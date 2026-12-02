@@ -6,7 +6,7 @@ import { Agent, type ChatEvent } from './Agent.js';
 import { changedFiles, type ChangedFile } from './DiffService.js';
 import { GitRefWatcher } from './GitRefWatcher.js';
 import { git } from './git.js';
-import { defaultBranch, githubToken, getPR, openPullRequest, toRepo, validRepo } from './github.js';
+import { defaultBranch, githubToken, getPR, mergePullRequest, openPullRequest, toRepo, validRepo } from './github.js';
 import { PlanStore, PlanWatcher, type Plan } from './Plandoc.js';
 import { CriteriaStore, CRITERIA, type CriteriaState } from './ReviewCriteria.js';
 import { prReviewPrompt, selfPrompt, workspacePrompt } from './reviewPrompt.js';
@@ -17,7 +17,7 @@ export interface WorkspaceMeta {
   id: string; name: string; kind: 'pr' | 'self' | 'custom'; cwd: string; base: string;
   repo?: string; number?: number; title?: string; baseRef?: string; url?: string;
   sessionId?: string; createdAt?: number; state: 'preparing' | 'ready' | 'error'; error?: string; started?: boolean;
-  prBranch?: string;
+  prBranch?: string; merged?: boolean;
 }
 export interface Snapshot { meta: WorkspaceMeta; plan: Plan; criteria: CriteriaState; files: ChangedFile[]; chat: ChatEvent[]; busy: boolean }
 
@@ -127,6 +127,19 @@ export class Workspace extends EventEmitter {
     }
     return m.url;
   }
+
+  /** Merge the reviewed PR, guarded by the reviewed commit so newer pushes are never merged unseen. */
+  async mergePR(method: string) {
+    const m = this.meta;
+    if (m.kind !== 'pr' || m.state !== 'ready') throw new Error('Only ready PR reviews can be merged');
+    if (m.merged) throw new Error('This PR is already merged');
+    if (this.busy) throw new Error('Wait for the agent to finish');
+    const sha = (await git(['rev-parse', 'HEAD'], m.cwd)).trim();
+    await mergePullRequest(m.repo!, m.number!, method, sha);
+    m.merged = true; this.saveMeta();
+  }
+
+  answer(qid: string, answers: Record<string, string>) { this.agent?.answer(qid, answers); }
 
   get busy() { return !!this.agent?.busy; }
 

@@ -48,6 +48,18 @@ export async function defaultBranch(repo: string, token?: string): Promise<strin
   if (!validRepo(repo)) throw new Error('Repo must look like owner/name');
   return (await gh(`/repos/${repo}`, { token })).default_branch;
 }
+/** Merge methods the repo allows (GitHub only reports these to users with push access; fall back to all three). */
+export async function mergeMethods(repo: string): Promise<string[]> {
+  if (!validRepo(repo)) throw new Error('Repo must look like owner/name');
+  const r = await gh(`/repos/${repo}`);
+  const allowed = [r.allow_merge_commit && 'merge', r.allow_squash_merge && 'squash', r.allow_rebase_merge && 'rebase'].filter(Boolean) as string[];
+  return allowed.length ? allowed : ['merge', 'squash', 'rebase'];
+}
+/** Merge a PR, but only if its head is still `sha` (GitHub returns 409 otherwise). */
+export async function mergePullRequest(repo: string, n: number, method: string, sha: string): Promise<void> {
+  if (!validRepo(repo)) throw new Error('Repo must look like owner/name');
+  await gh(`/repos/${repo}/pulls/${n}/merge`, { method: 'PUT', body: { merge_method: method, sha } });
+}
 export async function openPullRequest(repo: string, pr: { title: string; body: string; head: string; base: string }, token?: string): Promise<string> {
   if (!validRepo(repo)) throw new Error('Repo must look like owner/name');
   return (await gh(`/repos/${repo}/pulls`, { token, method: 'POST', body: pr })).html_url;
