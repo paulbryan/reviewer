@@ -97,7 +97,8 @@ export function App() {
     send({ type: 'select', id });
   }
   useEffect(() => { document.documentElement.dataset.theme = light ? 'light' : 'dark'; localStorage.setItem('theme', light ? 'light' : 'dark'); }, [light]);
-  useEffect(() => { if (repo && panel && tab === 'prs' && !prs[repo]) send({ type: 'listPRs', repo }); }, [repo, panel, tab]);
+  // Re-fetch every time the PRs tab opens (PRs may have been created or merged elsewhere); the cached list shows meanwhile.
+  useEffect(() => { if (repo && panel && tab === 'prs') send({ type: 'listPRs', repo }); }, [repo, panel, tab]);
   // Ask for the open diff whenever the selected file or the changed-file list changes.
   useEffect(() => { if (diffReq && activeId) send({ type: 'diff', id: activeId, path: diffReq.path }); }, [diffReq?.path, snap?.files, activeId]);
 
