@@ -66,6 +66,7 @@ export function App() {
   const [prState, setPrState] = useState<Record<string, 'open' | 'closed' | 'merged'>>({});
   const prAsked = useRef(new Set<string>());
   const prTitleRef = useRef<HTMLInputElement>(null);
+  const [prRepo, setPrRepo] = useState('');
   const [selNode, setSelNode] = useState<string>();
   const [anchor, setAnchor] = useState<Anchor>();
   const [ask, setAsk] = useState('');
@@ -127,6 +128,13 @@ export function App() {
     return changed.length ? changed : all;
   })();
 
+  // Create PR target: the workspace itself, or (folders holding several repos) the picked nested repo; defaults to one with changes.
+  const subDirs = Object.keys(active?.subRepos ?? {});
+  const filesIn = (dir: string) => (snap?.files ?? []).filter((f) => f.path.startsWith(`${dir}/`)).length;
+  const prSub = subDirs.includes(prRepo) ? prRepo : subDirs.find((d) => filesIn(d) > 0) ?? subDirs[0];
+  const prTarget = prSub ? active?.subRepos?.[prSub] : active;
+  const prFiles = prSub ? filesIn(prSub) : snap?.files.length ?? 0;
+
   // Merging and reviewing PRs, from a PR workspace header or from PR links (header after Create PR, agent replies).
   const reviewWs = (repo: string, n: number) => workspaces.find((w) => w.kind === 'pr' && w.repo === repo && w.number === n);
   const isMerged = (repo: string, n: number) => mergedKeys.has(`${repo}#${n}`) || prState[`${repo}#${n}`] === 'merged' || !!reviewWs(repo, n)?.merged;
@@ -180,16 +188,21 @@ export function App() {
         {snap && active && active.kind === 'custom' && active.state === 'ready' && (
           <form className="prform" onSubmit={(e) => {
             e.preventDefault();
-            if (!active.url && !prTitle.trim()) return;
-            setPrBusy(true); send({ type: 'createPR', id: active.id, title: prTitle.trim(), body: prBody });
+            if (!prTarget?.url && !prTitle.trim()) return;
+            setPrBusy(true); send({ type: 'createPR', id: active.id, title: prTitle.trim(), body: prBody, subRepo: prSub });
           }}>
-            {active.url && <a href={active.url} target="_blank" rel="noreferrer">PR ↗</a>}
-            {active.url && prLinks(active.url).map(([r, n]) => prButtons(r, n))}
-            <input ref={prTitleRef} value={prTitle} onChange={(e) => setPrTitle(e.target.value)} placeholder={active.url ? 'Commit message (optional)' : 'PR title'} />
-            {!active.url && <input value={prBody} onChange={(e) => setPrBody(e.target.value)} placeholder="Description (optional)" />}
-            <button className="primary" disabled={prBusy || snap.busy || (!active.url && !prTitle.trim())}
-              title={snap.busy ? 'Wait for the agent to finish' : `Commits all ${snap.files.length} changed file(s) in the folder`}>
-              {prBusy ? 'Pushing…' : active.url ? 'Push update' : `Create PR (${snap.files.length} files)`}
+            {subDirs.length > 0 && (
+              <select value={prSub} onChange={(e) => setPrRepo(e.target.value)} title="Repo for Create PR / Push update">
+                {subDirs.map((d) => <option key={d} value={d}>{d} ({filesIn(d)})</option>)}
+              </select>
+            )}
+            {prTarget?.url && <a href={prTarget.url} target="_blank" rel="noreferrer">PR ↗</a>}
+            {prTarget?.url && prLinks(prTarget.url).map(([r, n]) => prButtons(r, n))}
+            <input ref={prTitleRef} value={prTitle} onChange={(e) => setPrTitle(e.target.value)} placeholder={prTarget?.url ? 'Commit message (optional)' : 'PR title'} />
+            {!prTarget?.url && <input value={prBody} onChange={(e) => setPrBody(e.target.value)} placeholder="Description (optional)" />}
+            <button className="primary" disabled={prBusy || snap.busy || (!prTarget?.url && !prTitle.trim())}
+              title={snap.busy ? 'Wait for the agent to finish' : `Commits all ${prFiles} changed file(s) in ${prSub ?? 'the folder'}`}>
+              {prBusy ? 'Pushing…' : prTarget?.url ? 'Push update' : `Create PR (${prFiles} files)`}
             </button>
           </form>
         )}
@@ -215,7 +228,7 @@ export function App() {
             proposed={snap.meta.kind === 'pr' ? 0 : snap.plan.nodes.filter((n) => n.state === 'proposed').length}
             onSend={(t) => send({ type: 'chat', id: snap.meta.id, text: t })}
             onAnswer={(qid, answers) => send({ type: 'answer', id: snap.meta.id, qid, answers })}
-            prNudge={active?.kind === 'custom' && snap.files.length > 0 ? (active.url ? 'Push update' : `Create PR (${snap.files.length} files)`) : undefined}
+            prNudge={active?.kind === 'custom' && snap.files.length > 0 ? (prTarget?.url ? 'Push update' : `Create PR (${prFiles} files${prSub ? ` in ${prSub}` : ''})`) : undefined}
             onPrNudge={() => prTitleRef.current?.focus()} prActions={prActions} onStop={() => send({ type: 'abort', id: snap.meta.id })} />}
         </section>
       </main>

@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { Agent, type ChatEvent } from './Agent.js';
-import { changedFiles, type ChangedFile } from './DiffService.js';
+import { changedFiles, fileDiff, type ChangedFile } from './DiffService.js';
 import { GitRefWatcher } from './GitRefWatcher.js';
 import { git } from './git.js';
 import { defaultBranch, githubToken, getPR, mergePullRequest, openPullRequest, toRepo, validRepo } from './github.js';
@@ -18,6 +18,8 @@ export interface WorkspaceMeta {
   repo?: string; number?: number; title?: string; baseRef?: string; url?: string;
   sessionId?: string; createdAt?: number; state: 'preparing' | 'ready' | 'error'; error?: string; started?: boolean;
   prBranch?: string; merged?: boolean;
+  /** Folder that isn't a repo itself: its top-level git repos (e.g. web-app, mobile-app), each with its own base and PR. */
+  subRepos?: Record<string, { base: string; prBranch?: string; url?: string }>;
 }
 export interface Snapshot { meta: WorkspaceMeta; plan: Plan; criteria: CriteriaState; files: ChangedFile[]; chat: ChatEvent[]; busy: boolean }
 
@@ -45,17 +47,41 @@ export class Workspace extends EventEmitter {
 
   async refreshFiles() {
     if (this.meta.state !== 'ready') return;
-    this.files = await changedFiles(this.meta.cwd, this.meta.base);
+    const subs = this.meta.subRepos;
+    this.files = !subs ? await changedFiles(this.meta.cwd, this.meta.base)
+      : (await Promise.all(Object.entries(subs).map(async ([dir, s]) =>
+        (await changedFiles(path.join(this.meta.cwd, dir), s.base)).map((f) => ({ ...f, path: `${dir}/${f.path}` }))))).flat().sort((a, b) => a.path.localeCompare(b.path));
     this.emit('files', this.files);
+  }
+
+  /** Diff of one changed file, run inside the nested repo it belongs to. */
+  diff(file: string) {
+    const status = this.files.find((f) => f.path === file)?.status, m = this.meta;
+    const dir = m.subRepos && Object.keys(m.subRepos).find((d) => file.startsWith(`${d}/`));
+    return dir ? fileDiff(path.join(m.cwd, dir), m.subRepos![dir].base, file.slice(dir.length + 1), status) : fileDiff(m.cwd, m.base, file, status);
+  }
+
+  /** Codebase folders that aren't a git repo: record their top-level repos and each one's starting commit. */
+  private async detectSubRepos() {
+    const m = this.meta;
+    if (m.kind !== 'custom' || await git(['rev-parse', '--show-toplevel'], m.cwd).then(() => true, () => false)) return;
+    const dirs = fs.readdirSync(m.cwd, { withFileTypes: true })
+      .filter((d) => d.isDirectory() && !d.name.startsWith('.') && d.name !== 'node_modules' && fs.existsSync(path.join(m.cwd, d.name, '.git')))
+      .map((d) => d.name);
+    if (!dirs.length) return;
+    const subs = m.subRepos ?? {};
+    for (const d of dirs) subs[d] ??= { base: (await git(['rev-parse', 'HEAD'], path.join(m.cwd, d)).catch(() => '')).trim() || 'HEAD' };
+    m.subRepos = subs; this.saveMeta();
   }
 
   /** Start watchers; for PR workspaces that were never started, kick off the review. */
   async open() {
     if (this.meta.state !== 'ready' || this.pw) return;
+    await this.detectSubRepos();
     this.pw = new PlanWatcher(this.plan);
     this.pw.on('change', (plan) => this.emit('plan', plan));
     this.pw.start();
-    this.gw = new GitRefWatcher(this.meta.cwd);
+    this.gw = new GitRefWatcher(this.meta.cwd, Object.keys(this.meta.subRepos ?? {}));
     this.gw.on('change', () => this.refreshFiles());
     await this.gw.start();
     await this.refreshFiles();
@@ -98,34 +124,37 @@ export class Workspace extends EventEmitter {
   }
 
   /** First call: branch, commit everything, push, open a PR. Later calls: commit + push to that branch. */
-  async createPR(title: string, body = '') {
-    const m = this.meta, cwd = m.cwd;
+  async createPR(title: string, body = '', subRepo?: string) {
+    const m = this.meta;
     if (m.kind !== 'custom' || m.state !== 'ready') throw new Error('Only ready codebase workspaces can open PRs');
     if (this.busy) throw new Error('Wait for the agent to finish');
-    const repo = m.repo ?? toRepo((await git(['remote', 'get-url', 'origin'], cwd).catch(() => '')).trim());
-    if (!validRepo(repo)) throw new Error('This workspace has no GitHub origin remote');
+    // Multi-repo folders: work in the chosen nested repo and keep its PR state there instead of on the workspace.
+    if (m.subRepos && !(subRepo && m.subRepos[subRepo])) throw new Error(`Choose a repo: ${Object.keys(m.subRepos).join(', ')}`);
+    const t = m.subRepos ? m.subRepos[subRepo!] : m, cwd = m.subRepos ? path.join(m.cwd, subRepo!) : m.cwd;
+    const repo = (!m.subRepos && m.repo) || toRepo((await git(['remote', 'get-url', 'origin'], cwd).catch(() => '')).trim());
+    if (!validRepo(repo)) throw new Error(`${subRepo ?? 'This workspace'} has no GitHub origin remote`);
     const tok = this.token || githubToken();
     const dirty = (await git(['status', '--porcelain'], cwd)).trim() !== '';
-    if (!m.url && !title) throw new Error('Give the PR a title');
-    if (!m.prBranch) {
+    if (!t.url && !title) throw new Error('Give the PR a title');
+    if (!t.prBranch) {
       if (!dirty) throw new Error('No changes to put in a PR');
       const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 30) || 'change';
       const branch = `review-assistant/${slug}-${Date.now().toString(36)}`;
       await git(['checkout', '-q', '-b', branch], cwd);
       await git(['add', '-A'], cwd);
       await git(['commit', '-q', '-m', title], cwd);
-      m.prBranch = branch; this.saveMeta();
+      t.prBranch = branch; this.saveMeta();
     } else {
-      if ((await git(['rev-parse', '--abbrev-ref', 'HEAD'], cwd)).trim() !== m.prBranch) throw new Error(`Check out ${m.prBranch} first`);
+      if ((await git(['rev-parse', '--abbrev-ref', 'HEAD'], cwd)).trim() !== t.prBranch) throw new Error(`Check out ${t.prBranch} first`);
       if (dirty) { await git(['add', '-A'], cwd); await git(['commit', '-q', '-m', title || 'Update from Review Assistant'], cwd); }
     }
-    await git(['push', '-q', 'origin', m.prBranch], cwd, tok);
+    await git(['push', '-q', 'origin', t.prBranch!], cwd, tok);
     // Retries after a failed push or PR call land here too, so the PR is always opened once.
-    if (!m.url) {
-      const base = m.baseRef || await defaultBranch(repo, tok);
-      m.url = await openPullRequest(repo, { title, body, head: m.prBranch, base }, tok); this.saveMeta();
+    if (!t.url) {
+      const base = (!m.subRepos && m.baseRef) || await defaultBranch(repo, tok);
+      t.url = await openPullRequest(repo, { title, body, head: t.prBranch!, base }, tok); this.saveMeta();
     }
-    return m.url;
+    return t.url;
   }
 
   /** Merge the reviewed PR, guarded by the reviewed commit so newer pushes are never merged unseen. */
