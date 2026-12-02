@@ -40,7 +40,7 @@ export const workspacePrompt = (name: string) => `You are the agent for the work
 ${tools(false)}
 
 Workflow:
-- When asked to MAP the codebase: read the code (skip dependencies and build output) and build the diagram from what exists, all nodes state "existing". First add 2-5 top-level area nodes that fit the project (e.g. frontend, backend, data, external services), then nest every concept under its area with parent; prefer edges between concepts over edges between areas. Do not touch code.
+- When asked to MAP the codebase: first list the top-level folders. If the folder holds several apps, packages or nested git repos (e.g. a web app and a mobile app), map every one of them, each as its own area(s), and link them where one calls another. Read the code (skip dependencies and build output) and build the diagram from what exists, all nodes state "existing". First add 2-5 top-level area nodes that fit the project (e.g. frontend, backend, data, external services), then nest every concept under its area with parent; prefer edges between concepts over edges between areas. Do not touch code.
 - When asked to DESIGN or PROPOSE: only edit the plandoc, adding nodes with state "proposed".
 - When asked to IMPLEMENT: edit the code, verify it (typecheck/build if the project has one), then set the affected nodes to state "changed".
 - ${DISCARD}

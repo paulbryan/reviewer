@@ -5,7 +5,6 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import { createServer as createVite } from 'vite';
 import { getPR, listOpenPRs, mergeMethods, mergePullRequest, toRepo, validRepo } from './github.js';
 import { CRITERIA, type WorkspaceRegistry } from './Workspace.js';
-import { fileDiff } from './DiffService.js';
 import { PROJECT_ROOT } from './paths.js';
 
 const MIME: Record<string, string> = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml' };
@@ -96,12 +95,12 @@ export async function startUiServer(reg: WorkspaceRegistry, port: number) {
             wss.clients.forEach(sendState); send(ws, { type: 'merged', key: m.key }); break;
           }
           case 'createPR': {
-            const url = await reg.get(m.id).createPR(String(m.title ?? '').trim().slice(0, 200), String(m.body ?? '').slice(0, 20000));
+            const url = await reg.get(m.id).createPR(String(m.title ?? '').trim().slice(0, 200), String(m.body ?? '').slice(0, 20000), m.subRepo ? String(m.subRepo) : undefined);
             wss.clients.forEach(sendState); send(ws, { type: 'prDone', id: m.id, url }); break;
           }
           case 'diff': {
             const w = reg.get(m.id), file = String(m.path ?? '');
-            const text = await fileDiff(w.meta.cwd, w.meta.base, file, w.files.find((f) => f.path === file)?.status);
+            const text = await w.diff(file);
             send(ws, { type: 'diff', id: m.id, path: file, text }); break;
           }
           case 'select': { const w = reg.get(m.id); await w.open(); send(ws, { type: 'snapshot', id: m.id, data: w.snapshot() }); break; }
