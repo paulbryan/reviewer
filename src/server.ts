@@ -3,8 +3,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { createServer as createVite } from 'vite';
-import { listOpenPRs, validRepo } from './github.js';
+import { listOpenPRs, toRepo, validRepo } from './github.js';
 import { CRITERIA, type WorkspaceRegistry } from './Workspace.js';
+import { fileDiff } from './DiffService.js';
 import { PROJECT_ROOT } from './paths.js';
 
 const MIME: Record<string, string> = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml' };
@@ -42,15 +43,33 @@ export async function startUiServer(reg: WorkspaceRegistry, port: number) {
       try { m = JSON.parse(String(raw)); } catch { return; }
       try {
         switch (m.type) {
-          case 'addRepo':
-            if (!validRepo(m.repo)) throw new Error('Repo must look like owner/name');
-            if (!reg.config.repos.includes(m.repo)) { reg.config.repos.push(m.repo); await reg.saveConfig(); }
-            wss.clients.forEach(sendState); break;
+          case 'addRepo': {
+            const repo = toRepo(String(m.repo ?? ''));
+            if (!validRepo(repo)) throw new Error('Repo must look like owner/name or a GitHub URL');
+            if (!reg.config.repos.includes(repo)) { reg.config.repos.push(repo); await reg.saveConfig(); }
+            wss.clients.forEach(sendState); send(ws, { type: 'repoAdded', repo }); break;
+          }
           case 'removeRepo':
             reg.config.repos = reg.config.repos.filter((r) => r !== m.repo); await reg.saveConfig();
             wss.clients.forEach(sendState); break;
           case 'listPRs': send(ws, { type: 'prs', repo: m.repo, prs: await listOpenPRs(m.repo) }); break;
           case 'startReview': { const w = await reg.startPR(m.repo, Number(m.number)); send(ws, { type: 'started', id: w.meta.id }); break; }
+          case 'createWorkspace': { const w = await reg.createCustom(String(m.name ?? ''), m.folder ? String(m.folder) : undefined); send(ws, { type: 'started', id: w.meta.id }); break; }
+          case 'cloneRepo': {
+            const repo = toRepo(String(m.repo ?? '')), branch = String(m.branch ?? '').trim() || undefined;
+            if (!validRepo(repo)) throw new Error('Repo must look like owner/name or a GitHub URL');
+            if (branch && !/^(?!-)(?!.*\.\.)[\w./-]+$/.test(branch)) throw new Error('Invalid branch name');
+            const w = await reg.startRepo(repo, branch, m.token ? String(m.token).trim() : undefined); send(ws, { type: 'started', id: w.meta.id }); break;
+          }
+          case 'createPR': {
+            const url = await reg.get(m.id).createPR(String(m.title ?? '').trim().slice(0, 200), String(m.body ?? '').slice(0, 20000));
+            wss.clients.forEach(sendState); send(ws, { type: 'prDone', id: m.id, url }); break;
+          }
+          case 'diff': {
+            const w = reg.get(m.id), file = String(m.path ?? '');
+            const text = await fileDiff(w.meta.cwd, w.meta.base, file, w.files.find((f) => f.path === file)?.status);
+            send(ws, { type: 'diff', id: m.id, path: file, text }); break;
+          }
           case 'select': { const w = reg.get(m.id); await w.open(); send(ws, { type: 'snapshot', id: m.id, data: w.snapshot() }); break; }
           case 'chat': await reg.get(m.id).chatSend(String(m.text ?? '').slice(0, 20000)); break;
           case 'abort': reg.get(m.id).abort(); break;

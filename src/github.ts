@@ -17,11 +17,12 @@ export function githubToken(): string | undefined {
   return ghCliToken ?? undefined;
 }
 
-async function gh(path: string): Promise<any> {
+async function gh(path: string, o: { token?: string; method?: string; body?: unknown } = {}): Promise<any> {
   const headers: Record<string, string> = { Accept: 'application/vnd.github+json', 'User-Agent': 'review-assistant' };
-  const t = githubToken();
+  const t = o.token || githubToken();
   if (t) headers.Authorization = `Bearer ${t}`;
-  const res = await fetch(`https://api.github.com${path}`, { headers });
+  if (o.body) headers['Content-Type'] = 'application/json';
+  const res = await fetch(`https://api.github.com${path}`, { method: o.method ?? 'GET', headers, body: o.body ? JSON.stringify(o.body) : undefined });
   if (!res.ok) throw new Error(`GitHub ${res.status} for ${path}: ${(await res.text()).slice(0, 200)}`);
   return res.json();
 }
@@ -32,6 +33,8 @@ const toPR = (repo: string, p: any): PullRequest => ({
 });
 
 export const validRepo = (r: string) => /^[\w.-]+\/[\w.-]+$/.test(r);
+/** Pasted GitHub URL (https, git@, .git, /pull/…, /tree/…) or owner/repo → owner/repo. */
+export const toRepo = (s: string) => s.trim().replace(/^(https?:\/\/)?(www\.)?github\.com[/:]|^git@github\.com:/i, '').split(/[?#]/)[0].split('/').slice(0, 2).join('/').replace(/\.git$/, '');
 
 export async function listOpenPRs(repo: string): Promise<PullRequest[]> {
   if (!validRepo(repo)) throw new Error('Repo must look like owner/name');
@@ -40,4 +43,12 @@ export async function listOpenPRs(repo: string): Promise<PullRequest[]> {
 export async function getPR(repo: string, n: number): Promise<PullRequest> {
   if (!validRepo(repo)) throw new Error('Repo must look like owner/name');
   return toPR(repo, await gh(`/repos/${repo}/pulls/${n}`));
+}
+export async function defaultBranch(repo: string, token?: string): Promise<string> {
+  if (!validRepo(repo)) throw new Error('Repo must look like owner/name');
+  return (await gh(`/repos/${repo}`, { token })).default_branch;
+}
+export async function openPullRequest(repo: string, pr: { title: string; body: string; head: string; base: string }, token?: string): Promise<string> {
+  if (!validRepo(repo)) throw new Error('Repo must look like owner/name');
+  return (await gh(`/repos/${repo}/pulls`, { token, method: 'POST', body: pr })).html_url;
 }
