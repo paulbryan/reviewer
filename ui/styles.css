@@ -70,6 +70,10 @@ button.add { background:var(--green); border-color:var(--green); color:#fff }
 .popover { position:absolute; z-index:6; width:290px; background:#fff; border-radius:8px; padding:6px; box-shadow:0 6px 24px #0007 }
 .popover input { width:100%; background:#fff; color:#111; border:1px solid #cfd4dc }
 .msg.bot p { margin:0 0 6px } .msg.bot ul { margin:2px 0 6px; padding-left:20px } .msg.bot code,.tool code { font:12px ui-monospace,monospace }
+.wssection { display:flex; flex-direction:column; gap:8px } .wshead { color:var(--muted); letter-spacing:.08em; margin-top:4px }
+.wsrow.k-pr { border-left:3px solid var(--blue) } .wsrow.k-merged { border-left:3px solid var(--green) } .wsrow.k-code { border-left:3px solid var(--line) }
+.kpill { font-style:normal; font-size:10px; padding:1px 7px; border-radius:99px; border:1px solid var(--line); color:var(--muted); white-space:nowrap; flex:none }
+.kpill.k-pr { border-color:var(--blue); color:var(--blue) } .kpill.k-merged { border-color:var(--green); color:var(--green) }
 .card.hov { cursor:pointer } .card.hov:hover { border-color:var(--accent); background:color-mix(in srgb, var(--accent) 8%, var(--panel)) }
 .prcard { flex-direction:row; align-items:center; gap:10px } .prinfo { flex:1; min-width:0; display:flex; flex-direction:column } .prtitle { overflow:hidden; text-overflow:ellipsis; white-space:nowrap } .prnum { color:var(--blue) }
 .wsform { display:flex; flex-direction:column; gap:6px } .wsform .small { font-size:12px }

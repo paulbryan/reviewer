@@ -244,11 +244,19 @@ export function App() {
               <input className="small" placeholder="Branch (optional — default: repo's default branch)" value={cloneBranch} onChange={(e) => setCloneBranch(e.target.value)} />
               <input className="small" type="password" autoComplete="off" placeholder="GitHub token (optional — default: GITHUB_TOKEN / gh login)" value={cloneToken} onChange={(e) => setCloneToken(e.target.value)} />
             </form>
-            {[...workspaces].sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0)).map((w) => (
-              <div key={w.id} className={`card hov wsrow ${w.id === activeId ? 'cur' : ''}`} onClick={() => { select(w.id); setPanel(false); }}>
+            {(() => {
+              const sorted = [...workspaces].sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
+              const sections = [['PR REVIEWS', sorted.filter((w) => w.kind === 'pr')], ['WORKSPACES', sorted.filter((w) => w.kind !== 'pr')]] as const;
+              const kind = (w: Meta) => w.kind === 'pr' ? (w.merged ? ['merged', 'Merged'] : ['pr', `PR #${w.number}`]) : w.kind === 'self' ? ['code', 'App'] : w.repo ? ['code', 'Repo'] : ['code', 'Code'];
+              return sections.filter(([, list]) => list.length).map(([title, list]) => (
+                <div key={title} className="wssection">
+                  <small className="wshead">{title}</small>
+                  {list.map((w) => { const [k, label] = kind(w); return (
+              <div key={w.id} className={`card hov wsrow k-${k} ${w.id === activeId ? 'cur' : ''}`} onClick={() => { select(w.id); setPanel(false); }}>
+                <i className={`kpill k-${k}`}>{label}</i>
                 <div className="wsinfo">
                   <div className="wsname" title={w.name}>{w.name}</div>
-                  <small>{w.kind === 'pr' ? `${w.repo}#${w.number}  ` : ''}{age(w.createdAt)}</small>
+                  <small>{w.repo ? `${w.repo} · ` : ''}{age(w.createdAt)}</small>
                 </div>
                 {w.busy ? (
                   <>
@@ -260,7 +268,10 @@ export function App() {
                     onClick={(e) => { e.stopPropagation(); send({ type: 'remove', id: w.id }); }}>🗑</button>
                 )}
               </div>
-            ))}
+                  ); })}
+                </div>
+              ));
+            })()}
           </div>
         )}
         <div className="pfoot"><label><input type="checkbox" checked={light} onChange={(e) => setLight(e.target.checked)} /> ☀ Light mode</label></div>
