@@ -1,7 +1,9 @@
-import ELK from 'elkjs/lib/elk.bundled.js';
+import ELK from 'elkjs/lib/elk-api.js';
+import ElkWorker from 'elkjs/lib/elk-worker.min.js?worker';
 import type { Plan, PlanNode } from './types';
 
-const elk = new ELK();
+// Layout runs in a Web Worker so it never blocks the UI thread; the elk engine stays out of the main bundle.
+const elk = new ELK({ workerFactory: () => new ElkWorker() });
 export const LEAF_W = 270;
 
 /** Rough rendered height of a node's header (title + description + file chips). */
@@ -13,7 +15,11 @@ export function headerHeight(n: PlanNode, width = LEAF_W) {
 
 export interface Placed { id: string; x: number; y: number; w: number; h: number; parent?: string; group: boolean }
 
+const cache = new Map<string, Placed[]>();
 export async function layout(plan: Plan): Promise<Placed[]> {
+  const ck = JSON.stringify(plan);
+  const hit = cache.get(ck);
+  if (hit) return hit;
   const kids = new Map<string | null, PlanNode[]>();
   const ids = new Set(plan.nodes.map((n) => n.id));
   for (const n of plan.nodes) {
@@ -47,5 +53,7 @@ export async function layout(plan: Plan): Promise<Placed[]> {
     }
   };
   walk(laid);
+  if (cache.size >= 20) cache.delete(cache.keys().next().value!);
+  cache.set(ck, out);
   return out;
 }
