@@ -5,6 +5,9 @@ const graphChunk = import('./Graph');
 const Graph = lazy(() => graphChunk.then((m) => ({ default: m.Graph })));
 import { DiffModal } from './Diff';
 import { Md } from './Md';
+import { splitActions } from '../src/splitActions';
+import type { ActionHost } from './Actions';
+const AgentActions = lazy(() => import('./Actions'));
 import type { AskQuestion, ChatEvent, CriteriaState, Meta, PR, Snapshot } from './types';
 
 interface Crit { id: string; label: string }
@@ -233,7 +236,7 @@ export function App() {
             onSend={(t) => send({ type: 'chat', id: snap.meta.id, text: t })}
             onAnswer={(qid, answers) => send({ type: 'answer', id: snap.meta.id, qid, answers })}
             prNudge={active?.kind === 'custom' && snap.files.length > 0 ? (prTarget?.url ? 'Push update' : `Create PR (${prFiles} files${prSub ? ` in ${prSub}` : ''})`) : undefined}
-            onPrNudge={() => prTitleRef.current?.focus()} prActions={prActions} onStop={() => send({ type: 'abort', id: snap.meta.id })} />}
+            onPrNudge={() => prTitleRef.current?.focus()} prActions={prActions} prButtons={prButtons} onStop={() => send({ type: 'abort', id: snap.meta.id })} />}
         </section>
       </main>
 
@@ -405,8 +408,8 @@ function AskCard({ questions, answers, live, onAnswer }: { questions: AskQuestio
 
 const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
 
-function Chat({ chat, busy, ready, proposed, prNudge, prActions, onSend, onAnswer, onPrNudge, onStop }: {
-  chat: ChatEvent[]; busy: boolean; ready: boolean; proposed: number; prNudge?: string; prActions: (text: string) => ReactNode;
+function Chat({ chat, busy, ready, proposed, prNudge, prActions, prButtons, onSend, onAnswer, onPrNudge, onStop }: {
+  chat: ChatEvent[]; busy: boolean; ready: boolean; proposed: number; prNudge?: string; prActions: (text: string) => ReactNode; prButtons: ActionHost['pr'];
   onSend: (t: string) => void; onAnswer: (qid: string, a: Record<string, string>) => void; onPrNudge: () => void; onStop: () => void;
 }) {
   // Offer Create PR only right after a turn in which the agent edited files.
@@ -425,7 +428,11 @@ function Chat({ chat, busy, ready, proposed, prNudge, prActions, onSend, onAnswe
       <div className="log" ref={log}>
         {chat.map((e, i) => {
           if (e.kind === 'user') return <div key={i} className="msg user">{e.text}</div>;
-          if (e.kind === 'text') return <Fragment key={i}><div className="msg bot"><Md text={e.text} /></div>{prActions(e.text)}</Fragment>;
+          if (e.kind === 'text') {
+            const { prose, code } = splitActions(e.text), fallback = prActions(prose);
+            return <Fragment key={i}><div className="msg bot"><Md text={prose} /></div>
+              {code ? <Suspense fallback={null}><AgentActions code={code} host={{ pr: prButtons, send: onSend }} fallback={fallback} /></Suspense> : fallback}</Fragment>;
+          }
           if (e.kind === 'tool') {
             const r = results.get(e.id);
             return <div key={i} className={`tool ${r ? (r.ok ? 'ok' : 'fail') : ''}`} title={r?.text}><i>{r ? (r.ok ? '✓' : '✗') : '●'}</i> <code>{e.name}</code>{e.summary && <span> — {e.summary}</span>}</div>;

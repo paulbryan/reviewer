@@ -1,3 +1,4 @@
+import { actionsPrompt } from './actionsLib.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -92,9 +93,9 @@ export class Workspace extends EventEmitter {
     const m = this.meta, pr = m.kind === 'pr';
     const a = new Agent({
       cwd: m.cwd, plan: this.plan, criteria: this.criteria, readOnly: pr, sessionId: m.sessionId,
-      systemPrompt: m.kind === 'self' ? selfPrompt : m.kind === 'custom' ? workspacePrompt(m.name, m.subRepos
+      systemPrompt: (m.kind === 'self' ? selfPrompt : m.kind === 'custom' ? workspacePrompt(m.name, m.subRepos
         ? Object.entries(m.subRepos).map(([d, s]) => `${d}/ at ${s.base}`).join(', ') + ' (nested repos; diff each against its own base)'
-        : m.base) : prReviewPrompt({ repo: m.repo!, number: m.number!, title: m.title!, baseRef: m.baseRef! }),
+        : m.base) : prReviewPrompt({ repo: m.repo!, number: m.number!, title: m.title!, baseRef: m.baseRef! })) + '\n\n' + actionsPrompt,
     });
     a.on('event', (e: ChatEvent) => { this.chat.push(e); this.emit('chat', e); this.scheduleSave(); });
     a.on('criteria', (c) => this.emit('criteria', c));
