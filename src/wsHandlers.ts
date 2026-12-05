@@ -2,6 +2,7 @@ import type http from 'node:http';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { getPR, listOpenPRs, mergeMethods, mergePullRequest, toRepo, validRepo } from './github.js';
 import { CRITERIA, type WorkspaceRegistry } from './Workspace.js';
+import { layoutPlan } from './layout.js';
 
 /** Websocket protocol: pushes registry events to every client and dispatches client messages to the registry. */
 export function attachWebSocket(server: http.Server, reg: WorkspaceRegistry) {
@@ -16,7 +17,10 @@ export function attachWebSocket(server: http.Server, reg: WorkspaceRegistry) {
   const send = (ws: WebSocket, m: unknown) => ws.readyState === ws.OPEN && ws.send(JSON.stringify(m));
   const broadcast = (m: unknown) => wss.clients.forEach((c) => send(c, m));
   const sendState = (ws: WebSocket) => send(ws, { type: 'state', repos: reg.config.repos, workspaces: reg.list(), criteria: CRITERIA });
-  reg.on('event', (e) => (e.type === 'workspaces' ? wss.clients.forEach(sendState) : broadcast(e)));
+  reg.on('event', async (e) => {
+    if (e.type === 'workspaces') return wss.clients.forEach(sendState);
+    broadcast(e.type === 'plan' ? { ...e, placed: await layoutPlan(e.data).catch(() => []) } : e);
+  });
 
   /** A merge target: a PR workspace by id, or a PR by repo + number (using its review workspace if there is one). */
   const mergeTarget = (m: any) => {
@@ -86,7 +90,7 @@ export function attachWebSocket(server: http.Server, reg: WorkspaceRegistry) {
             const text = await w.diff(file);
             send(ws, { type: 'diff', id: m.id, path: file, text }); break;
           }
-          case 'select': { const w = reg.get(m.id); await w.open(); send(ws, { type: 'snapshot', id: m.id, data: w.snapshot() }); break; }
+          case 'select': { const w = reg.get(m.id); await w.open(); const snap = w.snapshot(); send(ws, { type: 'snapshot', id: m.id, data: { ...snap, placed: await layoutPlan(snap.plan) } }); break; }
           case 'chat': await reg.get(m.id).chatSend(String(m.text ?? '').slice(0, 20000)); break;
           case 'abort': reg.get(m.id).abort(); break;
           case 'answer': {

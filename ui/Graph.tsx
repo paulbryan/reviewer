@@ -1,9 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { ReactFlow, Background, Controls, Panel, Handle, Position, type Node, type Edge, type NodeProps, MarkerType } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
-import { layout, type Placed } from './layout';
 import { download, toMermaid, toSvg } from './export';
-import type { ChangedFile, Plan, PlanNode } from './types';
+import type { ChangedFile, Placed, Plan, PlanNode } from './types';
 
 export interface Anchor { x: number; y: number }
 type Data = { node: PlanNode; files: Map<string, ChangedFile['status']>; group: boolean; selected: boolean; onFile: (nodeId: string, path: string) => void };
@@ -35,22 +34,17 @@ function Box({ data }: NodeProps<Node<Data>>) {
 }
 const nodeTypes = { box: Box };
 
-export function Graph({ plan, files, selected, name, onSelect, onFile, onRefresh }: {
-  plan: Plan; files: ChangedFile[]; selected?: string; name: string;
+export function Graph({ plan, placed, files, selected, name, onSelect, onFile, onRefresh }: {
+  plan: Plan; placed: Placed[]; files: ChangedFile[]; selected?: string; name: string;
   onSelect: (id?: string, anchor?: Anchor) => void; onFile: (nodeId: string, path: string) => void;
   /** Ask the agent to resync the diagram with the code; omitted (no button) for PR reviews, null while the agent is busy. */
   onRefresh?: (() => void) | null;
 }) {
-  const [placed, setPlaced] = useState<Placed[]>([]);
   const [menu, setMenu] = useState(false);
   const [copied, setCopied] = useState(false);
   const base = name.replace(/[^\w.-]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'diagram';
   const mermaid = () => '```mermaid\n' + toMermaid(plan) + '\n```\n';
   const wrap = useRef<HTMLDivElement>(null);
-  // Re-layout only when structure/text changes, not when file statuses change.
-  const key = JSON.stringify(plan);
-  useEffect(() => { let live = true; layout(plan).then((p) => live && setPlaced(p)).catch(console.error); return () => { live = false; }; }, [key]);
-
   const statusMap = useMemo(() => new Map(files.map((f) => [f.path, f.status])), [files]);
   const byId = useMemo(() => new Map(plan.nodes.map((n) => [n.id, n])), [plan]);
 
