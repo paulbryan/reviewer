@@ -1,4 +1,4 @@
-import type { Placed } from './layout';
+import type { Placed } from './types';
 import type { Plan, PlanNode } from './types';
 
 /** Diagram → Mermaid flowchart (areas as subgraphs, proposed/changed styled). GitHub renders it in ```mermaid blocks. */

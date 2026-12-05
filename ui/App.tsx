@@ -1,6 +1,8 @@
 import { Fragment, Suspense, lazy, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Anchor } from './Graph';
-const Graph = lazy(() => import('./Graph').then((m) => ({ default: m.Graph })));
+// Start fetching the diagram chunk now so it downloads in parallel with the websocket handshake, off the first-paint path.
+const graphChunk = import('./Graph');
+const Graph = lazy(() => graphChunk.then((m) => ({ default: m.Graph })));
 import { DiffModal } from './Diff';
 import { Md } from './Md';
 import type { AskQuestion, ChatEvent, CriteriaState, Meta, PR, Snapshot } from './types';
@@ -94,7 +96,7 @@ export function App() {
       case 'prs': setPrs((p) => ({ ...p, [m.repo]: m.prs })); setErr(undefined); break;
       case 'started': select(m.id); setPanel(false); setStarting(undefined); setWsName(''); setWsFolder(''); setCloneRepo(''); setCloneBranch(''); setCloneToken(''); break;
       case 'snapshot': if (m.id === activeRef.current) setSnap(m.data); break;
-      case 'plan': if (m.id === activeRef.current) setSnap((s) => s && { ...s, plan: m.data }); break;
+      case 'plan': if (m.id === activeRef.current) setSnap((s) => s && { ...s, plan: m.data, placed: m.placed }); break;
       case 'criteria': if (m.id === activeRef.current) setSnap((s) => s && { ...s, criteria: m.data as CriteriaState }); break;
       case 'files': if (m.id === activeRef.current) setSnap((s) => s && { ...s, files: m.data }); break;
       case 'chat': if (m.id === activeRef.current) setSnap((s) => s && { ...s, chat: [...s.chat, m.data], busy: m.data.kind === 'done' ? false : s.busy }); break;
@@ -211,7 +213,7 @@ export function App() {
 
       <main>
         <section className="canvas">
-          {snap && snap.meta.state === 'ready' && <Suspense fallback={<div className="empty">Loading diagram…</div>}><Graph plan={snap.plan} files={snap.files} selected={selNode} name={snap.meta.name} onSelect={onSelect} onFile={onFile}
+          {snap && snap.meta.state === 'ready' && <Suspense fallback={<div className="empty">Loading diagram…</div>}><Graph plan={snap.plan} placed={snap.placed} files={snap.files} selected={selNode} name={snap.meta.name} onSelect={onSelect} onFile={onFile}
             onRefresh={snap.meta.kind === 'pr' ? undefined : snap.busy ? null : () => send({ type: 'chat', id: snap.meta.id, text: 'refresh the diagram' })} /></Suspense>}
           {snap && snap.meta.state === 'preparing' && <div className="empty">{snap.meta.kind === 'pr' ? 'Preparing review… cloning and checking out the PR' : 'Cloning and checking out the repo…'}</div>}
           {snap && snap.meta.state === 'error' && <div className="empty err">Failed: {snap.meta.error}</div>}
