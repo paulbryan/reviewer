@@ -3,14 +3,13 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import { getPR, listOpenPRs, mergeMethods, mergePullRequest, toRepo, validRepo } from './github.js';
 import { CRITERIA, type WorkspaceRegistry } from './Workspace.js';
 import { layoutPlan } from './layout.js';
+import { originAllowed } from './origin.js';
 
 /** Websocket protocol: pushes registry events to every client and dispatches client messages to the registry. */
 export function attachWebSocket(server: http.Server, reg: WorkspaceRegistry) {
   const wss = new WebSocketServer({ noServer: true });
   server.on('upgrade', (req, socket, head) => {
-    const host = (req.headers.origin ?? '').replace(/^https?:\/\//, '');
-    // Localhost only: block cross-site websocket hijacking.
-    if (req.url !== '/ws' || (host && !/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(host))) return socket.destroy();
+    if (req.url !== '/ws' || !originAllowed(req.headers.origin)) return socket.destroy();
     wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws));
   });
 

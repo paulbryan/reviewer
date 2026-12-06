@@ -52,11 +52,23 @@ PR reviews start automatically. Other workspaces start empty: send the agent a m
 | Variable | Default | Purpose |
 |---|---|---|
 | `PORT` | `3000` | Port for the UI server. Vite's HMR websocket uses `PORT + 100`. |
+| `HOST` | `127.0.0.1` | Address the UI server binds to. The Docker image sets `0.0.0.0`. |
+| `ALLOWED_ORIGIN_HOSTS` | (unset) | Comma-separated hostnames, besides localhost, allowed to open the websocket (for example `reviewer.example.com` behind a reverse proxy). |
 | `REVIEW_HOME` | `~/.review-assistant` | Where config, repo clones and workspace data are stored. |
 | `NODE_ENV` | (unset) | Anything other than `production` runs Vite in dev mode with hot reload. |
 | `GITHUB_TOKEN` / `GH_TOKEN` | (unset) | GitHub token. See above. |
 
 Each workspace is saved under `$REVIEW_HOME/workspaces/<id>/`: `meta.json`, `plan.plandoc` (the diagram), `criteria.json` (the checklist) and `chat.json` (the last 500 messages).
+
+## Docker
+
+```bash
+docker build -t reviewer .
+docker run -d --name reviewer -p 127.0.0.1:3000:3000 -v reviewer-data:/data \
+  -e GITHUB_TOKEN=... -e CLAUDE_CODE_OAUTH_TOKEN=... reviewer
+```
+
+The image runs as the non-root `node` user and keeps its data in the `/data` volume (`REVIEW_HOME`). It has no authentication, so publish it only behind something that provides it, and set `ALLOWED_ORIGIN_HOSTS` to the hostname you reach it on.
 
 ## Scripts
 

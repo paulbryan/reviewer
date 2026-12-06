@@ -13,6 +13,6 @@ export async function startUiServer(reg: WorkspaceRegistry, port: number) {
   const server = http.createServer((req, res) => (vite ? vite.middlewares(req, res) : serveStatic(req, res)));
   const wss = attachWebSocket(server, reg);
 
-  await new Promise<void>((r, j) => { server.once('error', j); server.listen(port, '127.0.0.1', r); });
+  await new Promise<void>((r, j) => { server.once('error', j); server.listen(port, process.env.HOST ?? '127.0.0.1', r); });
   return { close: async () => { wss.close(); await vite?.close(); server.close(); } };
 }
