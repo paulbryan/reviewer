@@ -27,7 +27,7 @@ function useSocket(onMsg: (m: any) => void) {
   useEffect(() => {
     let closed = false, timer: any;
     const open = () => {
-      const s = new WebSocket(`ws://${location.host}/ws`); ws.current = s;
+      const s = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`); ws.current = s;
       s.onopen = () => setConnected(true);
       s.onmessage = (e) => handler.current(JSON.parse(e.data));
       s.onclose = () => { setConnected(false); if (!closed) timer = setTimeout(open, 1000); };
